@@ -1,0 +1,3 @@
+# Canonical forms are LF bytes: the fixtures must check out byte-identical
+# on every platform (Windows runners default to core.autocrlf=true).
+tests/fixtures/** text eol=lf
