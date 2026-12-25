@@ -7,6 +7,7 @@
 //! JS error carrying the contract's message.
 
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsError;
 
 use crate::{
     canonical_bytes as rs_canonical_bytes, canonical_digest as rs_canonical_digest,
@@ -16,15 +17,17 @@ use crate::{
     DiffValue, Error, Format, Profile,
 };
 
-fn js_err(error: Error) -> JsValue {
-    JsValue::from_str(&error.to_string())
+/// Every refusal crosses the boundary as a proper JS `Error` carrying
+/// the typed error's message.
+fn js_err(error: Error) -> JsError {
+    JsError::new(&error.to_string())
 }
 
-fn format_from(name: &str) -> Result<Format, JsValue> {
+fn format_from(name: &str) -> Result<Format, JsError> {
     name.parse::<Format>().map_err(js_err)
 }
 
-fn profile_from(name: &str) -> Result<Profile, JsValue> {
+fn profile_from(name: &str) -> Result<Profile, JsError> {
     match name {
         "default" => Ok(Profile::Default),
         "strict" => Ok(Profile::Strict),
@@ -33,7 +36,7 @@ fn profile_from(name: &str) -> Result<Profile, JsValue> {
         "content_only" => Ok(Profile::ContentOnly),
         "html4" => Ok(Profile::Html4),
         "html5" => Ok(Profile::Html5),
-        other => Err(JsValue::from_str(&format!(
+        other => Err(JsError::new(&format!(
             "unknown profile '{other}' (expected default, strict, rendered, spec_friendly, content_only, html4 or html5)"
         ))),
     }
@@ -122,45 +125,45 @@ pub fn version() -> String {
 /// `with_comments`, RFC 8785 JCS for JSON, key-sorted YAML, the HTML
 /// canonical form).
 #[wasm_bindgen]
-pub fn canonical_form(format: &str, content: &str, with_comments: bool) -> Result<String, JsValue> {
+pub fn canonical_form(format: &str, content: &str, with_comments: bool) -> Result<String, JsError> {
     let options = CanonicalizeOptions { with_comments };
     rs_canonical_form_with(format_from(format)?, content, &options).map_err(js_err)
 }
 
 /// The canonical form as UTF-8 bytes.
 #[wasm_bindgen]
-pub fn canonical_bytes(format: &str, content: &str) -> Result<Vec<u8>, JsValue> {
+pub fn canonical_bytes(format: &str, content: &str) -> Result<Vec<u8>, JsError> {
     rs_canonical_bytes(format_from(format)?, content).map_err(js_err)
 }
 
 /// Lowercase SHA-256 hex of the canonical form.
 #[wasm_bindgen]
-pub fn canonical_digest(format: &str, content: &str) -> Result<String, JsValue> {
+pub fn canonical_digest(format: &str, content: &str) -> Result<String, JsError> {
     rs_canonical_digest(format_from(format)?, content).map_err(js_err)
 }
 
 /// Ruby `Canon.format` parity (JSON: Ruby's sorted pretty formatter).
 #[wasm_bindgen]
-pub fn ruby_canonical_form(format: &str, content: &str) -> Result<String, JsValue> {
+pub fn ruby_canonical_form(format: &str, content: &str) -> Result<String, JsError> {
     rs_ruby_canonical_form(format_from(format)?, content).map_err(js_err)
 }
 
 /// Ruby `Canon.digest` parity.
 #[wasm_bindgen]
-pub fn ruby_canonical_digest(format: &str, content: &str) -> Result<String, JsValue> {
+pub fn ruby_canonical_digest(format: &str, content: &str) -> Result<String, JsError> {
     rs_ruby_canonical_digest(format_from(format)?, content).map_err(js_err)
 }
 
 /// RFC 8785 JCS canonicalization of JSON text.
 #[wasm_bindgen]
-pub fn jcs_canonicalize(content: &str) -> Result<String, JsValue> {
+pub fn jcs_canonicalize(content: &str) -> Result<String, JsError> {
     rs_jcs_canonicalize(content).map_err(js_err)
 }
 
 /// True when `first` and `second` are canonically equivalent under
 /// `profile`.
 #[wasm_bindgen]
-pub fn equivalent(format: &str, first: &str, second: &str, profile: &str) -> Result<bool, JsValue> {
+pub fn equivalent(format: &str, first: &str, second: &str, profile: &str) -> Result<bool, JsError> {
     equivalent_with_profile(format_from(format)?, first, second, profile_from(profile)?)
         .map_err(js_err)
 }
@@ -170,7 +173,7 @@ pub fn equivalent(format: &str, first: &str, second: &str, profile: &str) -> Res
 /// `path`, `dimension`, `code`, `reason`, `value_a`, `value_b`,
 /// `normative`).
 #[wasm_bindgen]
-pub fn diff(format: &str, first: &str, second: &str, profile: &str) -> Result<String, JsValue> {
+pub fn diff(format: &str, first: &str, second: &str, profile: &str) -> Result<String, JsError> {
     let result = diff_with_profile(format_from(format)?, first, second, profile_from(profile)?)
         .map_err(js_err)?;
     Ok(comparison_json(&result).to_string())
