@@ -1,9 +1,13 @@
 # canon-rs
 
-`canon-rs` is the Rust port of the [Ruby `canon`](../) contract: canonical
-forms, canonical SHA-256 digests, and canonical-equivalence comparison with
-structured differences for XML, JSON, and YAML. It is a standalone crate at
-`canon-rs/` (package `canon-rs`, library `canon_rs`, MSRV 1.85).
+`canon-rs` is the Rust runtime of the [canon](https://github.com/moxml/canon)
+contract: canonical forms, canonical SHA-256 digests, and
+canonical-equivalence comparison with structured differences for XML, JSON,
+YAML, and HTML — byte-identical to the Ruby `canon` gem. It is a standalone
+crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
+bindings live in their own repositories: [canon](https://github.com/moxml/canon)
+(Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
+[canon-ts](https://github.com/moxml/canon-ts) (TypeScript and WASM).
 
 ## API
 
@@ -74,9 +78,11 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
   `yeptris::json` value parser is not used for JCS: RFC 8785 requires
   exact number-token preservation, duplicate-key refusal, and
   lone-surrogate refusal, which a generic value model discards.
-* **HTML** — the `leptris` crate's HTML4-compatible engine lane
-  (`Document::parse_html4`), the same shape the Ruby gem's
-  `Html::DataModel.engine_html_parse` produces. The formatter mirrors
+* **HTML** — the `leptris` crate's HTML engine lane
+  (`Document::parse_html`, WHATWG HTML5 parsing — the same default as the
+  Ruby gem's `Html::DataModel.engine_html_parse`, implied `<head>` and
+  `<body>` included; `Document::parse_html4` remains available for
+  documents whose HTML4 shape must be kept). The formatter mirrors
   `Canon::Formatters::HtmlFormatterBase` (attribute sort, whitespace
   normalization with pre/code/textarea/script/style preserved,
   serialization, block-element spacing); XHTML input under `Format::Html`
@@ -209,33 +215,48 @@ model:
 
 ## Known limitations
 
-* canon-rs ships no bindings of its own; the Ruby (magnus), Python and WASM
-  canonical-form/digest/equivalence surfaces live in `lutaml-rs` (`src/canon.rs`,
-  `ext/ruby/src/canon_api.rs`, `ext/python`, `src/portable/wasm.rs`).
+* The crate ships no bindings of its own. The Ruby gem
+  ([moxml/canon](https://github.com/moxml/canon)) is the contract; the
+  Python wheels ([moxml/canon-py](https://github.com/moxml/canon-py)) and
+  the TypeScript/WASM bundle
+  ([moxml/canon-ts](https://github.com/moxml/canon-ts)) bind this crate
+  through the `vendored` feature.
 * HTML comparison parses each document as a full engine document
-  (`parse_html4`), while the Ruby comparator's fragment lane drops
-  comments that follow ignored `html`/`body` start tags (moxml#389);
-  trailing document-level comments can therefore differ from the Ruby
-  gem's fragment quirk.
+  (`Document::parse_html`), while the Ruby comparator's fragment lane
+  drops comments that follow ignored `html`/`body` start tags
+  (moxml#389); trailing document-level comments can therefore differ
+  from the Ruby gem's fragment quirk.
 
 ## Development
 
-Build the engine libraries first (the crates link libleptris and
-libyeptris dynamically; set `LEPTRIS_LIB_PATH` / `YEPTRIS_LIB_PATH` to
-the directory holding the shared libraries), then:
+Two build lanes, both exercised by
+[CI](https://github.com/moxml/canon-rs/blob/main/.github/workflows/ci.yml):
 
 ```bash
-cd canon-rs
+# 1. Engines linked dynamically — build libleptris and libyeptris first and
+#    point LEPTRIS_LIB_PATH / YEPTRIS_LIB_PATH at the shared libraries
+#    (on macOS also export DYLD_LIBRARY_PATH for the test binaries).
 cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+
+# 2. Vendored engines — `--features vendored` compiles both engines from
+#    their bundled sources with nothing but a C compiler (the build the
+#    canon-py wheels use).
+cargo test --features vendored
 ```
 
-`.github/workflows/canon-rs.yml` builds both engines from source before
-running the suite, and runs a cross-runtime identity job: the Ruby canon gem
-re-derives the shared conformance corpus
-(`canon-rs/scripts/cross_runtime_identity.rb`), so a green CI run pins
-Rust == Ruby == corpus.
+The `cross-runtime` job installs the released Ruby canon gem and has it
+re-derive the shared conformance corpus
+(`scripts/cross_runtime_identity.rb`), so a green CI run pins
+Rust == Ruby == corpus. The Ruby repository runs the same script against
+ITS main, so a canonical-form change on either side lands as a red run,
+never as a silent divergence.
+
+Releases go through `release.yml`: a GitHub Release tagged `v<X.Y.Z>`
+publishes the crate to crates.io through Trusted Publishing (the
+`Cargo.toml` version must match the tag); a dispatch with `dry_run`
+exercises the exchange and the package without uploading.
 
 Tests are self-contained (no Ruby runtime required): fixtures under
 `tests/fixtures/` include copies of Ruby Canon's `spec/fixtures/{c14n,json,yaml}`
