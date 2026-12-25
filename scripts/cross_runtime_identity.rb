@@ -12,10 +12,10 @@
 require "json"
 require "canon"
 
-ROOT = File.expand_path("../..", __dir__)
-CORPUS = File.join(ROOT, "canon-rs", "tests", "fixtures", "conformance.json")
+ROOT = File.expand_path("..", __dir__)
+CORPUS = File.join(ROOT, "tests", "fixtures", "conformance.json")
 BOOLEAN_RESULTS = [true, false].freeze
-HTML_CORPUS = File.join(ROOT, "canon-rs", "tests", "fixtures", "html_conformance.json")
+HTML_CORPUS = File.join(ROOT, "tests", "fixtures", "html_conformance.json")
 
 def failures
   @failures ||= []

@@ -1,11 +1,16 @@
 [package]
 name = "canon-rs"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 rust-version = "1.85"
-description = "Canonicalization and equivalence for XML, JSON, and YAML — the Rust port of the Ruby canon contract"
+description = "Canonicalization and equivalence for XML, JSON, and YAML — the Rust runtime of the canon contract (canonical forms, canonical digests, semantic comparison)"
 license = "MIT"
-repository = "https://github.com/moxml/canon"
+repository = "https://github.com/moxml/canon-rs"
+homepage = "https://www.moxml.org"
+readme = "README.md"
+keywords = ["xml", "json", "yaml", "canonicalization", "c14n", "jcs", "diff"]
+categories = ["text-processing", "parser-implementations"]
+exclude = [".github/", "scripts/"]
 
 [lib]
 name = "canon_rs"
@@ -18,3 +23,12 @@ yeptris = "0.6.113"
 
 [dev-dependencies]
 serde_json = "1"
+
+[features]
+default = []
+# Compile the leptris and yeptris engines from their bundled sources
+# (cc — a C compiler is the only requirement; no cmake, no system
+# install, no LEPTRIS_LIB_PATH/YEPTRIS_LIB_PATH). The build every
+# binding that ships a self-contained artifact uses: the Python wheels
+# (moxml/canon-py).
+vendored = ["leptris/vendored", "yeptris/vendored"]

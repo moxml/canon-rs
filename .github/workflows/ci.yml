@@ -1,0 +1,82 @@
+name: CI
+
+# canon-rs is the Rust runtime of the canon contract. Two engine lanes
+# keep it honest, and the cross-runtime job pins it to the Ruby gem:
+#
+# * engine-main — libleptris and libyeptris built from the engine
+#   repositories' main (cmake), linked dynamically through
+#   LEPTRIS_LIB_PATH / YEPTRIS_LIB_PATH: the lane that tracks the
+#   engines' head.
+# * vendored — `--features vendored`: the engines compiled from their
+#   bundled sources with nothing but a C compiler; the build every
+#   self-contained artifact (the Python wheels in moxml/canon-py) uses.
+# * cross-runtime — the released Ruby canon gem re-derives the shared
+#   conformance corpus, so a green run plus a green cargo test pins
+#   Rust == Ruby == corpus. (The Ruby repository runs the same script
+#   against ITS main, so a canonical-form change on the Ruby side lands
+#   here as a red run, never as a silent divergence.)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine-main:
+    name: Tests against the engine repositories' main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build-engines
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test
+
+  vendored:
+    name: Tests with the vendored engines (the wheel build)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        run: cargo test --features vendored
+
+  cross-runtime:
+    name: canon-rs cross-runtime identity (Rust vs Ruby)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: false
+
+      # The Ruby canon gem is the contract: its released form must
+      # reproduce every corpus section byte for byte.
+      - name: Install the Ruby canon gem
+        run: gem install canon --no-document
+
+      - name: Ruby canon gem reproduces the shared conformance corpus
+        run: ruby scripts/cross_runtime_identity.rb
