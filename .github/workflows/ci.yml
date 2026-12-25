@@ -74,9 +74,13 @@ jobs:
           bundler-cache: false
 
       # The Ruby canon gem is the contract: its released form must
-      # reproduce every corpus section byte for byte.
+      # reproduce every corpus section byte for byte. json 3 is pinned
+      # because the gem's JCS duplicate-key refusal follows the
+      # resolved json gem's major (yeptris parity rule: json >= 3
+      # rejects, 2.x is last-wins), and the corpus records the
+      # rejection — moxml/canon#389.
       - name: Install the Ruby canon gem
-        run: gem install canon --no-document
+        run: gem install canon json --no-document
 
       - name: Ruby canon gem reproduces the shared conformance corpus
         run: ruby scripts/cross_runtime_identity.rb
