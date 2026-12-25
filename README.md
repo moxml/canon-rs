@@ -215,21 +215,51 @@ model:
 
 ## Known limitations
 
-* The crate ships no bindings of its own. The Ruby gem
+* The crate ships one binding of its own — the wasm-bindgen face (`wasm`
+  feature, below) that [moxml/canon-ts](https://github.com/moxml/canon-ts)
+  pins as its bundle. The Ruby gem
   ([moxml/canon](https://github.com/moxml/canon)) is the contract; the
-  Python wheels ([moxml/canon-py](https://github.com/moxml/canon-py)) and
-  the TypeScript/WASM bundle
-  ([moxml/canon-ts](https://github.com/moxml/canon-ts)) bind this crate
-  through the `vendored` feature.
+  Python wheels ([moxml/canon-py](https://github.com/moxml/canon-py))
+  bind this crate through the `vendored` feature.
+* The wasm bundle carries no YAML: the yeptris engine only builds for
+  the browser through Emscripten's libc, which collides with leptris's
+  freestanding wasm libc shim at link time, so every YAML surface in
+  the bundle refuses explicitly (`yaml is not available in the wasm
+  bundle`) instead of degrading. Native and Python builds carry YAML.
 * HTML comparison parses each document as a full engine document
   (`Document::parse_html`), while the Ruby comparator's fragment lane
   drops comments that follow ignored `html`/`body` start tags
   (moxml#389); trailing document-level comments can therefore differ
   from the Ruby gem's fragment quirk.
 
+### Wasm bundle
+
+The `wasm` feature (`src/wasmface.rs`) exposes the contract as a
+wasm-bindgen module for `wasm32-unknown-unknown`, with the leptris engine
+compiled into the module by its freestanding wasm build:
+
+```bash
+wasm-pack build --target web --out-dir pkg -- --features wasm
+node scripts/wasm-smoke.mjs     # every corpus row through the bundle
+```
+
+Exports: `version`, `canonical_form(format, content, with_comments)`,
+`canonical_bytes`, `canonical_digest`, `ruby_canonical_form`,
+`ruby_canonical_digest`, `jcs_canonicalize`,
+`equivalent(format, first, second, profile)` and
+`diff(format, first, second, profile)` — the last returns the
+`ComparisonResult` as JSON text (`format`, `profile`,
+`profile_definition`, `equivalent`, `summary`, `differences` with
+`path`/`dimension`/`code`/`reason`/`value_a`/`value_b`/`normative`).
+Refusals surface as JS errors carrying the typed error's message; the
+bundle ships without YAML (see Known limitations).
+`wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
+release — the artifact [moxml/canon-ts](https://github.com/moxml/canon-ts)
+pins.
+
 ## Development
 
-Two build lanes, both exercised by
+Three build lanes, all exercised by
 [CI](https://github.com/moxml/canon-rs/blob/main/.github/workflows/ci.yml):
 
 ```bash
@@ -244,6 +274,11 @@ cargo clippy --all-targets -- -D warnings
 #    their bundled sources with nothing but a C compiler (the build the
 #    canon-py wheels use).
 cargo test --features vendored
+
+# 3. Wasm bundle — the `wasm` feature for wasm32-unknown-unknown (the
+#    artifact canon-ts pins).
+wasm-pack build --target web --out-dir pkg -- --features wasm
+node scripts/wasm-smoke.mjs
 ```
 
 The `cross-runtime` job installs the released Ruby canon gem and has it

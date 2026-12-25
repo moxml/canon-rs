@@ -1,0 +1,165 @@
+// The wasm-face conformance smoke (canon-rs): drives every row of the
+// shared conformance corpus through the wasm-bindgen bundle — the same
+// rows the Rust suite asserts against (and the Ruby gem reproduces
+// through scripts/cross_runtime_identity.rb). A missing row, a wrong
+// byte or a wrong answer fails the bundle build.
+//
+// YAML is the exception: the bundle ships without the yeptris engine
+// (see the `wasm` feature in Cargo.toml), so every YAML row is pinned
+// as an explicit refusal instead.
+import { readFile } from "node:fs/promises";
+import {
+  initSync,
+  version,
+  canonical_form,
+  canonical_bytes,
+  canonical_digest,
+  ruby_canonical_form,
+  ruby_canonical_digest,
+  jcs_canonicalize,
+  equivalent,
+  diff,
+} from "../pkg/canon_rs.js";
+
+const pkgDir = new URL("../pkg/", import.meta.url);
+initSync({ module: await readFile(new URL("canon_rs_bg.wasm", pkgDir)) });
+const fixtures = new URL("../tests/fixtures/", import.meta.url);
+const corpus = JSON.parse(await readFile(new URL("conformance.json", fixtures), "utf8"));
+const html = JSON.parse(await readFile(new URL("html_conformance.json", fixtures), "utf8"));
+
+let fail = 0;
+let total = 0;
+
+function check(label, got, want) {
+  total++;
+  if (got !== want) {
+    fail++;
+    console.log(`${label}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  }
+}
+
+function checkThrows(label, fn) {
+  total++;
+  try {
+    fn();
+  } catch {
+    return;
+  }
+  fail++;
+  console.log(`${label}: expected a refusal, none raised`);
+}
+
+check("version", typeof version(), "string");
+
+for (const [name, c] of Object.entries(corpus.xml_c14n)) {
+  const label = `xml_c14n/${name}`;
+  if (c.error || typeof c.canonical === "object") {
+    checkThrows(label, () => canonical_form("xml", c.input, false));
+    continue;
+  }
+  check(label, canonical_form("xml", c.input, c.with_comments ?? false), c.canonical);
+  if (c.digest) check(`${label} digest`, canonical_digest("xml", c.input), c.digest);
+}
+
+for (const [format, c] of Object.entries(corpus.digest_stability)) {
+  if (format === "yaml") {
+    checkThrows(`digest_stability/${format} (no YAML in wasm)`, () => canonical_digest(format, c.doc));
+    continue;
+  }
+  const digest = format === "json" ? ruby_canonical_digest : canonical_digest;
+  check(`digest_stability/${format}`, digest(format, c.doc), c.digest);
+}
+
+for (const [name, c] of Object.entries(corpus.jcs)) {
+  if (typeof c.canonical === "string") {
+    check(`jcs/${name}`, jcs_canonicalize(c.input), c.canonical);
+  } else {
+    checkThrows(`jcs/${name}`, () => jcs_canonicalize(c.input));
+  }
+}
+
+for (const [name, c] of Object.entries(corpus.json_formatter)) {
+  check(`json_formatter/${name}`, ruby_canonical_form("json", c.input), c.form);
+  check(`json_formatter/${name} digest`, ruby_canonical_digest("json", c.input), c.digest);
+}
+
+function refusesYaml(label, fn) {
+  total++;
+  try {
+    fn();
+  } catch (error) {
+    const message = String(error);
+    if (!message.includes("yaml is not available in the wasm bundle")) {
+      fail++;
+      console.log(`${label}: wrong refusal: ${message}`);
+    }
+    return;
+  }
+  fail++;
+  console.log(`${label}: expected the no-YAML-in-wasm refusal, none raised`);
+}
+
+for (const name of Object.keys(corpus.yaml_canon)) {
+  refusesYaml(`yaml_canon/${name}`, () => canonical_form("yaml", "a: 1\n", false));
+}
+
+const formats = {
+  xml_equivalence: "xml",
+  yaml_equivalence: "yaml",
+  json_equivalence: "json",
+};
+for (const [section, format] of Object.entries(formats)) {
+  for (const [name, c] of Object.entries(corpus[section])) {
+    for (const [profile, expected] of Object.entries(c.results)) {
+      if (format === "yaml") {
+        refusesYaml(`${section}/${name}/${profile}`, () => equivalent(format, c.a, c.b, profile));
+        continue;
+      }
+      check(`${section}/${name}/${profile}`, equivalent(format, c.a, c.b, profile), expected);
+    }
+  }
+}
+
+for (const section of ["json_diffs", "yaml_diffs"]) {
+  const format = section.split("_")[0];
+  for (const [name, c] of Object.entries(corpus[section])) {
+    if (format === "yaml") {
+      refusesYaml(`${section}/${name}`, () => diff(format, c.a, c.b, c.profile));
+      continue;
+    }
+    const result = JSON.parse(diff(format, c.a, c.b, c.profile));
+    check(`${section}/${name} equivalent`, result.equivalent, c.equivalent);
+    const pairs = result.differences.map((d) => [d.path, d.code]);
+    check(
+      `${section}/${name} differences`,
+      JSON.stringify(pairs),
+      JSON.stringify(c.differences.map((d) => [d.path, d.code])),
+    );
+  }
+}
+
+for (const [name, c] of Object.entries(html.html_canon)) {
+  check(`html_canon/${name}`, canonical_form("html", c.input, false), c.form);
+  check(
+    `html_canon/${name} ruby`,
+    ruby_canonical_form("html", c.input),
+    c.form,
+  );
+}
+
+for (const [name, c] of Object.entries(html.html_equivalence)) {
+  for (const [profile, expected] of Object.entries(c.results)) {
+    check(`html_equivalence/${name}/${profile}`, equivalent("html", c.a, c.b, profile), expected);
+  }
+}
+
+check("canonical_bytes", new TextDecoder().decode(canonical_bytes("xml", "<r/>")), "<r></r>");
+checkThrows("unknown format", () => canonical_form("toml", "a = 1", false));
+checkThrows("unknown profile", () => equivalent("xml", "<r/>", "<r/>", "lenient"));
+checkThrows("jcs duplicate key", () => jcs_canonicalize('{"a":1,"a":2}'));
+
+if (fail) {
+  console.log(`wasm smoke: ${fail}/${total} FAILED`);
+  process.exit(1);
+}
+console.log(`wasm smoke: ${total} rows OK`);

@@ -23,7 +23,10 @@ mod format;
 mod html;
 mod json;
 mod util;
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+mod wasmface;
 mod xml;
+#[cfg(not(target_arch = "wasm32"))]
 mod yaml;
 
 pub use compare::{
@@ -35,7 +38,50 @@ pub use compare::{
 pub use error::{Error, Result};
 pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
+#[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;
+
+/// The wasm bundle ships without the YAML engine (see the `wasm`
+/// feature): every YAML surface refuses explicitly instead of degrading.
+#[cfg(target_arch = "wasm32")]
+fn yaml_unavailable_in_wasm() -> Error {
+    Error::UnsupportedFormat(
+        "yaml is not available in the wasm bundle (the yeptris engine has no freestanding wasm build)"
+            .to_string(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn yaml_canonical_form(content: &str) -> Result<String> {
+    yaml::canonical_form(content)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn yaml_canonical_form(_content: &str) -> Result<String> {
+    Err(yaml_unavailable_in_wasm())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn yaml_diff(first: &str, second: &str, options: &CompareOptions) -> Result<ComparisonResult> {
+    let result = match options.custom {
+        Some(CustomMatchOptions::Yaml(yaml_options)) => {
+            yaml::compare_with_options(first, second, &yaml_options)?
+        }
+        _ => yaml::compare_with(first, second, options.profile)?,
+    };
+    Ok(ComparisonResult {
+        format: Format::Yaml,
+        profile: options.profile,
+        profile_definition: None,
+        differences: result.differences,
+        equivalent: result.equivalent,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn yaml_diff(_first: &str, _second: &str, _options: &CompareOptions) -> Result<ComparisonResult> {
+    Err(yaml_unavailable_in_wasm())
+}
 
 /// Options controlling canonicalization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,7 +123,7 @@ pub fn canonical_form_with(
     match format {
         Format::Xml => xml::canonicalize(content, options.with_comments),
         Format::Json => json::jcs_canonicalize(content),
-        Format::Yaml => yaml::canonical_form(content),
+        Format::Yaml => yaml_canonical_form(content),
         Format::Html | Format::Html4 | Format::Html5 => html::canonical_form(content, format),
         Format::String => Err(Error::UnsupportedFormat(
             "string is a comparison-only format with no canonical form".to_string(),
@@ -121,7 +167,7 @@ pub fn ruby_canonical_form(format: Format, content: &str) -> Result<String> {
     match format {
         Format::Xml => xml::canonicalize(content, false),
         Format::Json => json::canon_form_formatter(content),
-        Format::Yaml => yaml::canonical_form(content),
+        Format::Yaml => yaml_canonical_form(content),
         Format::Html | Format::Html4 | Format::Html5 => html::canonical_form(content, format),
         Format::String => Err(Error::UnsupportedFormat(
             "string is a comparison-only format with no canonical form".to_string(),
@@ -175,6 +221,7 @@ pub fn parse_json(content: &str) -> Result<JsonValue> {
 /// # Errors
 ///
 /// Returns [`Error::YamlParse`] or [`Error::YamlUnsupported`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_yaml(content: &str) -> Result<YamlValue> {
     yaml::parse(content)
 }
@@ -301,21 +348,7 @@ pub fn diff_with_options(
                 equivalent: result.equivalent,
             })
         }
-        Format::Yaml => {
-            let result = match options.custom {
-                Some(CustomMatchOptions::Yaml(yaml_options)) => {
-                    yaml::compare_with_options(first, second, &yaml_options)?
-                }
-                _ => yaml::compare_with(first, second, options.profile)?,
-            };
-            Ok(ComparisonResult {
-                format,
-                profile: options.profile,
-                profile_definition: None,
-                differences: result.differences,
-                equivalent: result.equivalent,
-            })
-        }
+        Format::Yaml => yaml_diff(first, second, options),
         Format::String => Ok(string_comparison(format, first, second, options.profile)),
         Format::Html | Format::Html4 | Format::Html5 => {
             let result = match options.custom {

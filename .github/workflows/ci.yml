@@ -10,6 +10,9 @@ name: CI
 # * vendored — `--features vendored`: the engines compiled from their
 #   bundled sources with nothing but a C compiler; the build every
 #   self-contained artifact (the Python wheels in moxml/canon-py) uses.
+# * wasm — `--features wasm`: the engines compiled into a
+#   wasm32-unknown-unknown module behind the wasm-bindgen face, with
+#   every corpus row driven through the bundle in node.
 # * cross-runtime — the released Ruby canon gem re-derives the shared
 #   conformance corpus, so a green run plus a green cargo test pins
 #   Rust == Ruby == corpus. (The Ruby repository runs the same script
@@ -61,6 +64,39 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
         run: cargo test --features vendored
+
+  # The `wasm` feature compiles the engines into a wasm32 module and
+  # exposes the contract through wasm-bindgen (src/wasmface.rs) — the
+  # bundle the canon-ts package pins from this repository's releases
+  # (wasm-release.yml attaches it). Every corpus row is driven through
+  # the bundle here, so the TS runtime inherits the same pin.
+  wasm:
+    name: wasm bundle (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # jetli/wasm-pack-action downloads from the release CDN, which
+      # 504'd through 2026-11-08 across the family; crates.io does not
+      # depend on that host.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+
+      - name: Compile the wasm face
+        run: cargo check --target wasm32-unknown-unknown --features wasm
+
+      - name: Build the bundle
+        run: wasm-pack build --target web --out-dir pkg -- --features wasm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Drive the conformance corpus through the bundle
+        run: node scripts/wasm-smoke.mjs
 
   cross-runtime:
     name: canon-rs cross-runtime identity (Rust vs Ruby)
