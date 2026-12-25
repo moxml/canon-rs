@@ -15,14 +15,24 @@ exclude = [".github/", "scripts/"]
 [lib]
 name = "canon_rs"
 path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 leptris = "1.10.1"
 sha2 = "0.10"
+
+# The YAML engine has no freestanding wasm build (its browser build
+# needs Emscripten's libc, which collides with leptris's wasm shim in
+# one module), so the wasm bundle refuses YAML and ships without it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 yeptris = "0.6.113"
 
 [dev-dependencies]
 serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [features]
 default = []
@@ -32,3 +42,18 @@ default = []
 # binding that ships a self-contained artifact uses: the Python wheels
 # (moxml/canon-py).
 vendored = ["leptris/vendored", "yeptris/vendored"]
+# The wasm-bindgen face (wasm32-unknown-unknown): leptris's freestanding
+# wasm build compiles the engine into the module with its own libc shim
+# (src/wasmface.rs exposes the contract). YAML is refused in the bundle:
+# yeptris only builds for the browser through Emscripten's libc, which
+# collides with that shim at link time (duplicate strcmp/strncmp/...).
+# `wasm-pack build --target web -- --features wasm` emits the JS bundle
+# moxml/canon-ts pins from this repository's releases.
+wasm = ["dep:wasm-bindgen", "leptris/wasm"]
+
+# The wasm-opt pass downloads binaryen from the GitHub release CDN,
+# which 504'd through 2026-11-08 and broke bundle builds elsewhere in
+# the family (moxml-rs); the optimization is not worth a hard dependency
+# on that host.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

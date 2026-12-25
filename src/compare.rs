@@ -218,6 +218,7 @@ impl DiffValue {
     }
 
     /// Convert a YAML value tree into its diff form.
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn from_yaml(value: &crate::yaml::YamlValue) -> DiffValue {
         use crate::yaml::YamlValue;

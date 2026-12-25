@@ -1,0 +1,177 @@
+//! The wasm-bindgen face (wasm32 + `wasm` feature only): every canonical
+//! form, digest and comparison surface of canon-rs as a JS module — the
+//! bundle `moxml/canon-ts` fetches from this repository's releases.
+//!
+//! The engines compile into the module (leptris's freestanding wasm
+//! build; yeptris's browser build via Emscripten). Every refusal is a
+//! JS error carrying the contract's message.
+
+use wasm_bindgen::prelude::*;
+
+use crate::{
+    canonical_bytes as rs_canonical_bytes, canonical_digest as rs_canonical_digest,
+    canonical_form_with as rs_canonical_form_with, diff_with_profile, equivalent_with_profile,
+    jcs_canonicalize as rs_jcs_canonicalize, ruby_canonical_digest as rs_ruby_canonical_digest,
+    ruby_canonical_form as rs_ruby_canonical_form, CanonicalizeOptions, ComparisonResult,
+    DiffValue, Error, Format, Profile,
+};
+
+fn js_err(error: Error) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+fn format_from(name: &str) -> Result<Format, JsValue> {
+    name.parse::<Format>().map_err(js_err)
+}
+
+fn profile_from(name: &str) -> Result<Profile, JsValue> {
+    match name {
+        "default" => Ok(Profile::Default),
+        "strict" => Ok(Profile::Strict),
+        "rendered" => Ok(Profile::Rendered),
+        "spec_friendly" => Ok(Profile::SpecFriendly),
+        "content_only" => Ok(Profile::ContentOnly),
+        "html4" => Ok(Profile::Html4),
+        "html5" => Ok(Profile::Html5),
+        other => Err(JsValue::from_str(&format!(
+            "unknown profile '{other}' (expected default, strict, rendered, spec_friendly, content_only, html4 or html5)"
+        ))),
+    }
+}
+
+fn diff_value_json(value: &DiffValue) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        DiffValue::Null => Value::Null,
+        DiffValue::Bool(flag) => Value::Bool(*flag),
+        DiffValue::Int(number) => serde_json::Number::from_i128(*number)
+            .map(Value::Number)
+            .unwrap_or_else(|| Value::String(number.to_string())),
+        DiffValue::Float(number) => serde_json::Number::from_f64(*number)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        DiffValue::String(text) => Value::String(text.clone()),
+        DiffValue::Sequence(items) => Value::Array(items.iter().map(diff_value_json).collect()),
+        DiffValue::Mapping(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, item)| {
+                    let key = match key {
+                        DiffValue::String(text) => text.clone(),
+                        other => diff_value_json(other).to_string(),
+                    };
+                    (key, diff_value_json(item))
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn comparison_json(result: &ComparisonResult) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    let differences: Vec<Value> = result
+        .differences
+        .iter()
+        .map(|difference| {
+            let mut entry = Map::new();
+            entry.insert("path".into(), Value::String(difference.path.clone()));
+            entry.insert(
+                "dimension".into(),
+                Value::String(difference.dimension.as_str().into()),
+            );
+            entry.insert(
+                "code".into(),
+                Value::String(difference.code.as_str().into()),
+            );
+            entry.insert("reason".into(), Value::String(difference.reason.clone()));
+            entry.insert(
+                "value_a".into(),
+                difference
+                    .value_a
+                    .as_ref()
+                    .map_or(Value::Null, diff_value_json),
+            );
+            entry.insert(
+                "value_b".into(),
+                difference
+                    .value_b
+                    .as_ref()
+                    .map_or(Value::Null, diff_value_json),
+            );
+            entry.insert("normative".into(), Value::Bool(difference.normative));
+            Value::Object(entry)
+        })
+        .collect();
+    json!({
+        "format": result.format.as_str(),
+        "profile": result.profile.as_str(),
+        "profile_definition": result.profile_definition,
+        "equivalent": result.equivalent,
+        "summary": result.summary(),
+        "differences": differences,
+    })
+}
+
+/// The canon-rs crate version.
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// The canonical form of `content` in `format` (C14N 1.1 for XML with
+/// `with_comments`, RFC 8785 JCS for JSON, key-sorted YAML, the HTML
+/// canonical form).
+#[wasm_bindgen]
+pub fn canonical_form(format: &str, content: &str, with_comments: bool) -> Result<String, JsValue> {
+    let options = CanonicalizeOptions { with_comments };
+    rs_canonical_form_with(format_from(format)?, content, &options).map_err(js_err)
+}
+
+/// The canonical form as UTF-8 bytes.
+#[wasm_bindgen]
+pub fn canonical_bytes(format: &str, content: &str) -> Result<Vec<u8>, JsValue> {
+    rs_canonical_bytes(format_from(format)?, content).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex of the canonical form.
+#[wasm_bindgen]
+pub fn canonical_digest(format: &str, content: &str) -> Result<String, JsValue> {
+    rs_canonical_digest(format_from(format)?, content).map_err(js_err)
+}
+
+/// Ruby `Canon.format` parity (JSON: Ruby's sorted pretty formatter).
+#[wasm_bindgen]
+pub fn ruby_canonical_form(format: &str, content: &str) -> Result<String, JsValue> {
+    rs_ruby_canonical_form(format_from(format)?, content).map_err(js_err)
+}
+
+/// Ruby `Canon.digest` parity.
+#[wasm_bindgen]
+pub fn ruby_canonical_digest(format: &str, content: &str) -> Result<String, JsValue> {
+    rs_ruby_canonical_digest(format_from(format)?, content).map_err(js_err)
+}
+
+/// RFC 8785 JCS canonicalization of JSON text.
+#[wasm_bindgen]
+pub fn jcs_canonicalize(content: &str) -> Result<String, JsValue> {
+    rs_jcs_canonicalize(content).map_err(js_err)
+}
+
+/// True when `first` and `second` are canonically equivalent under
+/// `profile`.
+#[wasm_bindgen]
+pub fn equivalent(format: &str, first: &str, second: &str, profile: &str) -> Result<bool, JsValue> {
+    equivalent_with_profile(format_from(format)?, first, second, profile_from(profile)?)
+        .map_err(js_err)
+}
+
+/// The structured comparison as JSON text: `format`, `profile`,
+/// `profile_definition`, `equivalent`, `summary`, `differences` (each
+/// `path`, `dimension`, `code`, `reason`, `value_a`, `value_b`,
+/// `normative`).
+#[wasm_bindgen]
+pub fn diff(format: &str, first: &str, second: &str, profile: &str) -> Result<String, JsValue> {
+    let result = diff_with_profile(format_from(format)?, first, second, profile_from(profile)?)
+        .map_err(js_err)?;
+    Ok(comparison_json(&result).to_string())
+}

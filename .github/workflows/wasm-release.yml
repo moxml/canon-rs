@@ -1,0 +1,100 @@
+name: Wasm artifacts
+
+# Attach the wasm-bindgen bundle to GitHub releases, mirroring the
+# moxml-rs and leptris-rs release pipelines: the canon-ts package
+# fetches its pinned bundle from here (canon-ts scripts/fetch-wasm.sh
+# pins the release on the TS side). Records the size budget on the
+# release body.
+
+permissions:
+  contents: write
+
+on:
+  release:
+    types: [published]
+  # Build-only rehearsal: a PR touching the wasm face or the bundle
+  # pipeline runs the build and the smoke; nothing is attached.
+  pull_request:
+    paths:
+      - "src/wasmface.rs"
+      - "Cargo.toml"
+      - "scripts/wasm-smoke.mjs"
+      - ".github/workflows/wasm-release.yml"
+
+jobs:
+  build:
+    name: Build + smoke the wasm bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # jetli/wasm-pack-action downloads from the release CDN, which
+      # 504'd through 2026-11-08 (three consecutive runs elsewhere in the
+      # family); crates.io does not depend on that host.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+
+      - name: Build the wasm bundle
+        shell: bash
+        run: |
+          wasm-pack build --target web --out-dir pkg -- --features wasm
+          WASM_BYTES=$(wc -c < pkg/canon_rs_bg.wasm)
+          JS_BYTES=$(wc -c < pkg/canon_rs.js)
+          {
+            echo "crate commit: ${GITHUB_SHA}"
+            echo "canon_rs_bg.wasm: ${WASM_BYTES} bytes"
+            echo "canon_rs.js: ${JS_BYTES} bytes"
+            echo "target: wasm32-unknown-unknown (web + node)"
+          } > pkg/BUILD_INFO.txt
+          echo "WASM_BYTES=${WASM_BYTES}" >> "$GITHUB_ENV"
+          echo "JS_BYTES=${JS_BYTES}" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Drive the conformance corpus through the bundle
+        run: node scripts/wasm-smoke.mjs
+
+      - name: Package
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          tar -czf "canon-wasm-${VERSION}.tgz" -C pkg .
+          echo "ARTIFACT=canon-wasm-${VERSION}.tgz" >> "$GITHUB_ENV"
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" "$ARTIFACT" --clobber
+
+      - name: Record the size budget
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq '.id')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RID" --jq '.body' > body.md
+          printf '%s\n' \
+            "" \
+            "## Wasm bundle" \
+            "" \
+            "Attached: \`$ARTIFACT\`" \
+            "" \
+            "| artifact | bytes |" \
+            "|---|---|" \
+            "| canon_rs_bg.wasm | $WASM_BYTES |" \
+            "| canon_rs.js (glue) | $JS_BYTES |" \
+            "" \
+            "The canon contract as a wasm-bindgen bundle — canonical forms, digests, equivalence and structured differences for XML, JSON, YAML and HTML — for the canon-ts package. Target wasm32-unknown-unknown (web + node). See BUILD_INFO.txt in the bundle." \
+            >> body.md
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RID" -F body=@body.md --jq '.id'
