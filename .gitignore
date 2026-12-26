@@ -1,2 +1,7 @@
 /target
 pkg/
+# CI-only engine checkouts (.github/actions/build-engines clones them
+# into the workspace for the release build): cargo publish refuses an
+# untracked tree as dirty, and ignored paths stay out of the crate.
+/engine-leptris/
+/engine-yeptris/
