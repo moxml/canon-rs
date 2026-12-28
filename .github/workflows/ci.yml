@@ -98,23 +98,15 @@ jobs:
       - name: Drive the conformance corpus through the bundle
         run: node scripts/wasm-smoke.mjs
 
-  cross-runtime:
-    name: canon-rs cross-runtime identity (Rust vs Ruby)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.4"
-          bundler-cache: false
-
-      # The Ruby canon gem is the contract: its released form must
-      # reproduce every corpus section byte for byte. (canon >= 0.3.142
-      # refuses JCS duplicate keys itself — moxml/canon#389 — so no
-      # json 3 pin is needed next to the gem.)
-      - name: Install the Ruby canon gem
-        run: gem install canon --no-document
-
-      - name: Ruby canon gem reproduces the shared conformance corpus
-        run: ruby scripts/cross_runtime_identity.rb
+  # The cross-runtime canonical identity gate (moxml/canon-rs#6): the
+  # reusable identity workflow. The released Ruby canon gem re-derives
+  # every corpus section, the Rust crate asserts the same corpus, and
+  # the TypeScript wasm bundle is driven through it as well (enabled
+  # once moxml/canon-ts carries test/identity.test.mjs; the Python leg
+  # turns on with canon-py's first release).
+  identity:
+    name: Cross-runtime canonical identity
+    uses: ./.github/workflows/identity.yml
+    with:
+      canon_rs_ref: ${{ github.sha }}
+      with_typescript: false

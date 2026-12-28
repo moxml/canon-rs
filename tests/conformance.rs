@@ -113,6 +113,29 @@ fn digest_stability_pins_match_ruby_canon() {
 }
 
 #[test]
+fn digests_match_ruby_canon() {
+    let gold = goldens();
+    for (name, case) in gold["digests"].as_object().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let expected = case["digest"].as_str().unwrap();
+        let format = match case["format"].as_str().unwrap() {
+            "xml" => Format::Xml,
+            "json" => Format::Json,
+            "yaml" => Format::Yaml,
+            "html" => Format::Html,
+            other => panic!("{name}: unexpected format {other}"),
+        };
+        let actual = if case["lane"].as_str() == Some("jcs") {
+            canonical_digest(Format::Json, input)
+        } else {
+            ruby_canonical_digest(format, input)
+        }
+        .unwrap_or_else(|error| panic!("{name}: digest failed: {error}"));
+        assert_eq!(actual, expected, "{name}: canonical digest");
+    }
+}
+
+#[test]
 fn jcs_goldens_match_ruby_canon() {
     let gold = goldens();
     for (name, case) in gold["jcs"].as_object().unwrap() {
