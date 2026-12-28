@@ -65,6 +65,10 @@ jobs:
       - name: The released gem reproduces every corpus section
         run: ruby scripts/cross_runtime_identity.rb
 
+  # The Rust leg runs against the crate's VENDORED engines: the
+  # cross-runtime identity gate certifies the shipped artifact (the
+  # wheel/wasm build) and must not flap with the engine repositories'
+  # main — that drift is canon-rs's own engine-main CI lane's concern.
   rust:
     name: "identity: Rust crate vs corpus"
     runs-on: ubuntu-latest
@@ -74,12 +78,10 @@ jobs:
           repository: moxml/canon-rs
           ref: ${{ inputs.canon_rs_ref }}
 
-      - uses: ./.github/actions/build-engines
-
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Rust conformance suite (corpus bytes, digests, diffs)
-        run: cargo test --test conformance
+        run: cargo test --features vendored --test conformance
 
   typescript:
     name: "identity: TypeScript wasm bundle vs corpus"
