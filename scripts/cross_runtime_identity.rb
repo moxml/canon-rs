@@ -66,6 +66,23 @@ corpus.fetch("digest_stability").each do |format, c|
   compare("digest_stability/#{format}", c["digest"], Canon.digest(c["doc"], format.to_sym))
 end
 
+# The canonical digest identity section (moxml/canon-rs#6): one digest
+# per (format, input). `lane` names the canonical form digested: the
+# omitted/ruby lane is the format's canonical formatter form
+# (Canon.digest — what canon-py/canon-ts call ruby_canonical_digest);
+# the jcs lane is RFC 8785 over the JCS canonical text.
+require "openssl"
+corpus.fetch("digests", {}).each do |name, c|
+  input = c.fetch("input")
+  actual = if c["lane"] == "jcs"
+             OpenSSL::Digest.new("SHA256")
+               .hexdigest(Canon::Json::JCS.canonicalize(input))
+           else
+             Canon.digest(input, c.fetch("format").to_sym)
+           end
+  compare("digests/#{name}", c.fetch("digest"), actual)
+end
+
 corpus.fetch("jcs").each do |name, c|
   input = c.fetch("input")
   if c["canonical"].is_a?(String)

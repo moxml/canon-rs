@@ -1,0 +1,133 @@
+# The cross-runtime canonical identity gate (moxml/canon-rs#6): one
+# canon, four runtimes. The shared corpus
+# (tests/fixtures/conformance.json) is re-derived with the RELEASED
+# Ruby canon gem, and every runtime (the Rust crate, the Python
+# bindings, the TypeScript wasm bundle) asserts the same canonical
+# bytes and digests against that corpus.
+#
+# Reusable (workflow_call): called from canon-rs's own CI, canon-ts's
+# CI, and the canon repository's canon-rs workflow, so a canonical-form
+# change in any runtime lands as a red run naming the runtime that
+# diverged. The Python leg is enabled with_python once canon-py is
+# published.
+name: identity
+
+on:
+  workflow_call:
+    inputs:
+      canon_rs_ref:
+        description: canon-rs ref (the corpus and the Rust conformance suite)
+        required: false
+        type: string
+        default: main
+      canon_ts_ref:
+        description: canon-ts ref
+        required: false
+        type: string
+        default: main
+      canon_py_ref:
+        description: canon-py ref
+        required: false
+        type: string
+        default: main
+      with_python:
+        description: run the Python leg (enable once canon-py is published)
+        required: false
+        type: boolean
+        default: false
+      with_typescript:
+        description: run the TypeScript leg
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  ruby-released-gem:
+    name: "identity: Ruby (released canon gem) vs corpus"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: moxml/canon-rs
+          ref: ${{ inputs.canon_rs_ref }}
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: false
+
+      - name: Install the released Ruby canon gem
+        run: gem install canon --no-document
+
+      - name: The released gem reproduces every corpus section
+        run: ruby scripts/cross_runtime_identity.rb
+
+  rust:
+    name: "identity: Rust crate vs corpus"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: moxml/canon-rs
+          ref: ${{ inputs.canon_rs_ref }}
+
+      - uses: ./.github/actions/build-engines
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust conformance suite (corpus bytes, digests, diffs)
+        run: cargo test --test conformance
+
+  typescript:
+    name: "identity: TypeScript wasm bundle vs corpus"
+    if: ${{ inputs.with_typescript }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: moxml/canon-ts
+          ref: ${{ inputs.canon_ts_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch the pinned wasm bundle and corpus
+        run: bash scripts/fetch-wasm.sh
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: TypeScript identity suite
+        run: npx vitest run test/identity.test.mjs
+
+  python:
+    name: "identity: Python bindings vs corpus"
+    if: ${{ inputs.with_python }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: moxml/canon-py
+          ref: ${{ inputs.canon_py_ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install maturin pytest
+
+      - name: Build the canon-py wheel (vendored engines)
+        run: maturin build --release --locked --out dist
+
+      - run: pip install dist/*.whl
+
+      - name: Python identity suite
+        run: pytest tests/test_identity.py
