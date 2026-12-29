@@ -34,6 +34,20 @@ rescue StandardError
   nil
 end
 
+def expect_patch_error(label, kind, message)
+  yield
+  failures << "#{label}: expected an error, none raised"
+rescue StandardError => e
+  klass = kind == "unrepresentable" ? Canon::PatchUnrepresentableError : Canon::PatchError
+  unless e.is_a?(klass)
+    failures << "#{label}: expected #{klass}, got #{e.class}: #{e.message}"
+    return
+  end
+  unless e.message.include?(message)
+    failures << "#{label}: error #{e.message.inspect} lacks #{message.inspect}"
+  end
+end
+
 corpus = JSON.parse(File.read(CORPUS))
 
 corpus.fetch("xml_c14n").each do |name, c|
@@ -81,6 +95,53 @@ corpus.fetch("digests", {}).each do |name, c|
              Canon.digest(input, c.fetch("format").to_sym)
            end
   compare("digests/#{name}", c.fetch("digest"), actual)
+end
+
+corpus.fetch("patch", {}).each do |section, rows|
+  rows.each do |name, c|
+    label = "patch/#{section}/#{name}"
+    format = c.fetch("format").to_sym
+    case section
+    when "patch_generate"
+      if c.key?("error")
+        expect_patch_error(label, c["error_kind"], c["error"]) do
+          Canon::Patch.generate(c["from"], c["to"], format: format)
+        end
+      else
+        compare(label, c["patch"],
+                Canon::Patch.generate(c["from"], c["to"], format: format))
+      end
+    when "patch_apply"
+      if c.key?("error")
+        expect_patch_error(label, c["error_kind"], c["error"]) do
+          Canon::Patch.apply(c["document"], c["patch"], format: format)
+        end
+      elsif format == :xml
+        actual = Canon::Xml::C14n.canonicalize(
+          Canon::Patch.apply(c["document"], c["patch"], format: :xml),
+          with_comments: true,
+        )
+        compare(label, c["result"], actual)
+      else
+        compare(label, c["result"],
+                Canon::Patch.apply(c["document"], c["patch"], format: format))
+      end
+    when "merge_apply"
+      compare(label, c["result"],
+              Canon::Patch.merge_patch(c["target"], c["patch"], format: format))
+    when "merge_generate"
+      if c.key?("error")
+        expect_patch_error(label, c["error_kind"], c["error"]) do
+          Canon::Patch.merge_generate(c["from"], c["to"], format: format)
+        end
+      else
+        compare(label, c["patch"],
+                Canon::Patch.merge_generate(c["from"], c["to"], format: format))
+      end
+    else
+      failures << "#{label}: unknown patch section #{section.inspect}"
+    end
+  end
 end
 
 corpus.fetch("jcs").each do |name, c|

@@ -19,6 +19,10 @@ import {
   jcs_canonicalize,
   equivalent,
   diff,
+  patch_generate,
+  patch_apply,
+  merge_patch,
+  merge_generate,
 } from "../pkg/canon_rs.js";
 
 const pkgDir = new URL("../pkg/", import.meta.url);
@@ -138,8 +142,77 @@ for (const section of ["json_diffs", "yaml_diffs"]) {
   }
 }
 
-for (const [name, c] of Object.entries(html.html_canon)) {
-  check(`html_canon/${name}`, canonical_form("html", c.input, false), c.form);
+function normalizeJson(value) {
+  if (Array.isArray(value)) return value.map(normalizeJson);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = normalizeJson(value[key]);
+    return out;
+  }
+  return value;
+}
+
+function checkJsonText(label, got, want) {
+  check(
+    label,
+    JSON.stringify(normalizeJson(JSON.parse(got))),
+    JSON.stringify(normalizeJson(want)),
+  );
+}
+
+const patchCorpus = corpus.patch ?? {};
+for (const [name, c] of Object.entries(patchCorpus.patch_generate ?? {})) {
+  const label = `patch_generate/${name}`;
+  if (c.format === "yaml") {
+    refusesYaml(label, () => patch_generate("yaml", c.from, c.to));
+    continue;
+  }
+  if (c.error) {
+    checkThrows(label, () => patch_generate(c.format, c.from, c.to));
+    continue;
+  }
+  const got = patch_generate(c.format, c.from, c.to);
+  if (c.format === "xml") check(label, got, c.patch);
+  else checkJsonText(label, got, c.patch);
+}
+
+for (const [name, c] of Object.entries(patchCorpus.patch_apply ?? {})) {
+  const label = `patch_apply/${name}`;
+  const patchText = typeof c.patch === "string" ? c.patch : JSON.stringify(c.patch);
+  if (c.format === "yaml") {
+    refusesYaml(label, () => patch_apply("yaml", c.document, patchText));
+    continue;
+  }
+  if (c.error) {
+    checkThrows(label, () => patch_apply(c.format, c.document, patchText));
+    continue;
+  }
+  check(label, patch_apply(c.format, c.document, patchText), c.result);
+}
+
+for (const [name, c] of Object.entries(patchCorpus.merge_apply ?? {})) {
+  const label = `merge_apply/${name}`;
+  if (c.format === "yaml") {
+    refusesYaml(label, () => merge_patch("yaml", c.target, JSON.stringify(c.patch)));
+    continue;
+  }
+  check(label, merge_patch(c.format, c.target, JSON.stringify(c.patch)), c.result);
+}
+
+for (const [name, c] of Object.entries(patchCorpus.merge_generate ?? {})) {
+  const label = `merge_generate/${name}`;
+  if (c.format === "yaml") {
+    refusesYaml(label, () => merge_generate("yaml", c.from, c.to));
+    continue;
+  }
+  if (c.error) {
+    checkThrows(label, () => merge_generate(c.format, c.from, c.to));
+    continue;
+  }
+  checkJsonText(label, merge_generate(c.format, c.from, c.to), c.patch);
+}
+
+for (const [name, c] of Object.entries(html.html_canon)) {  check(`html_canon/${name}`, canonical_form("html", c.input, false), c.form);
   check(
     `html_canon/${name} ruby`,
     ruby_canonical_form("html", c.input),

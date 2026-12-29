@@ -39,6 +39,24 @@ pub enum Error {
     YamlUnsupported(String),
     /// An unsupported format name was requested.
     UnsupportedFormat(String),
+    /// A format without a patch layer was requested.
+    UnsupportedPatchFormat(Format),
+    /// A patch operation failed (Ruby `Canon::PatchError`): a pointer
+    /// that does not resolve, an index out of range, a failed `test`
+    /// operation, a malformed operation, or an XML patch selector that
+    /// failed. `operation` carries the failing RFC 6902 operation in
+    /// JSON spelling when one is known.
+    PatchError {
+        /// Human-readable failure message.
+        message: String,
+        /// The failing operation in JSON spelling, when known.
+        operation: Option<String>,
+    },
+    /// The documents cannot be expressed as a patch of the requested
+    /// format (Ruby `Canon::PatchUnrepresentableError`): an RFC 7396
+    /// merge patch cannot carry a null value, and a YAML mapping whose
+    /// keys share a pointer spelling has no unambiguous RFC 6901 form.
+    PatchUnrepresentable(String),
     /// An unsupported format/profile combination was requested.
     UnsupportedProfile {
         /// Requested format.
@@ -85,6 +103,11 @@ impl fmt::Display for Error {
                 write!(f, "unsupported YAML construct: {message}")
             }
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
+            Error::UnsupportedPatchFormat(format) => {
+                write!(f, "Unsupported patch format: {format}")
+            }
+            Error::PatchError { message, .. } => f.write_str(message),
+            Error::PatchUnrepresentable(message) => f.write_str(message),
             Error::UnsupportedProfile { format, profile } => write!(
                 f,
                 "unsupported match profile for {format}: {profile}"

@@ -9,6 +9,7 @@ pub use compare::{compare_with, compare_with_options};
 pub use jcs::{canonicalize as jcs_canonicalize, serialize as jcs_serialize};
 pub use parser::parse;
 pub use ruby_formatter::canonical_form as canon_form_formatter;
+pub(crate) use ruby_formatter::{format_value, generate_compact, generate_pretty, sort_keys};
 
 /// A JSON number: exact integer or IEEE 754 double.
 #[derive(Debug, Clone, PartialEq)]

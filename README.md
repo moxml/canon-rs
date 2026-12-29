@@ -171,6 +171,63 @@ assert!(equivalent_with_match_options(
 `ProfileDefinition::new(name, options)`; its `diff` / `equivalent` methods run
 the comparison and set `ComparisonResult.profile_definition` to the name.
 
+### Patch formats
+
+`canon_rs::patch` mirrors Ruby `Canon::Patch`: the standard IETF/W3C patch
+formats over canon's canonical data model.
+
+```rust
+use canon_rs::patch::{self, GeneratedPatch, PatchOperation, PatchValue};
+use canon_rs::Format;
+
+// RFC 6902 JSON Patch (JSON and YAML)
+let patch = patch::generate(r#"{"a":1,"b":2}"#, r#"{"a":1,"b":3}"#, Format::Json)?;
+let GeneratedPatch::Operations(ops) = patch else { unreachable!() };
+assert_eq!(
+    patch::serialize(&ops, false)?,
+    r#"[{"op":"replace","path":"/b","value":3}]"#
+);
+let out = patch::apply(r#"{"a":1,"b":2}"#, r#"[{"op":"replace","path":"/b","value":3}]"#, Format::Json)?;
+assert_eq!(out, "{\n  \"a\": 1,\n  \"b\": 3\n}");
+
+// RFC 7396 JSON Merge Patch: apply and diff generation
+let merged = patch::merge_patch(r#"{"a":1,"b":2}"#, r#"{"b":null}"#, Format::Json)?;
+let merge_diff = patch::merge_generate(r#"{"a":1,"b":2}"#, r#"{"a":1,"c":3}"#, Format::Json)?;
+
+// RFC 5261 XML Patch: <diff> generation and application
+let diff = patch::xml::generate("<doc><a>1</a></doc>", "<doc><a>2</a></doc>")?;
+assert_eq!(diff, "<diff>\n  <replace sel=\"doc/a/text()[1]\">2</replace>\n</diff>");
+let patched = patch::xml::apply("<doc><a>1</a></doc>", &diff)?;
+```
+
+`generate` returns [`GeneratedPatch::Operations`] for JSON/YAML (an
+`Array` of `add`/`remove`/`replace`/`move` operations; a re-ordering is
+one `move`; values are carried as data and compared by the format's
+canonical equality — `1` vs `1.0` is a difference on both lanes, and the
+YAML lane never round-trips through JSON) and [`GeneratedPatch::Xml`] for
+XML. `apply` / `apply_ops` / `apply_data` accept the RFC 6902 operation
+set (`add`, `remove`, `replace`, `move`, `copy`, `test`, including the
+`/-` append token) and return the canonical form of the patched document:
+Ruby's sorted pretty JSON, canonical YAML, or C14N 1.1 XML with comments.
+`load_ops` / `serialize` parse and emit RFC 6902 JSON Patch text.
+
+XML selectors are RFC 5261 child steps rooted at the document root —
+element steps with positional predicates (`a[2]`), `@attr`, `text()[n]`,
+`comment()[n]`, `processing-instruction('t')` — with namespace prefixes
+declared on `<diff>` and matched by URI. Added and replacement content is
+self-contained (inherited namespace declarations are declared on the
+fragment root); neighbouring text nodes combine as RFC 5261 §4.3.5
+requires.
+
+Errors are typed and carry Ruby's taxonomy: [`Error::PatchError`] names
+the failing operation (`message`, plus the operation in JSON spelling when
+one is known), [`Error::PatchUnrepresentable`] covers RFC 7396 null
+targets and YAML mappings whose keys share a pointer spelling,
+[`Error::UnsupportedPatchFormat`] refuses formats without a patch layer,
+and the RFC 5261 errors name the selector that matched nothing or more
+than one node, an undefined namespace prefix, a node-type mismatch, or an
+attempt to remove the document root.
+
 ## Matched YAML subset
 
 Parsing follows Psych/YAML 1.1 plain-scalar resolution for the supported data
@@ -251,6 +308,9 @@ Exports: `version`, `canonical_form(format, content, with_comments)`,
 `ComparisonResult` as JSON text (`format`, `profile`,
 `profile_definition`, `equivalent`, `summary`, `differences` with
 `path`/`dimension`/`code`/`reason`/`value_a`/`value_b`/`normative`).
+The patch surface is exposed as `patch_generate(format, from, to)`,
+`patch_apply(format, document, patch)`, `merge_patch(format, target,
+patch)` and `merge_generate(format, from, to)`.
 Refusals surface as JS errors carrying the typed error's message; the
 bundle ships without YAML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
@@ -297,5 +357,6 @@ Tests are self-contained (no Ruby runtime required): fixtures under
 `tests/fixtures/` include copies of Ruby Canon's `spec/fixtures/{c14n,json,yaml}`
 files and a `conformance.json` corpus generated from the Ruby gem covering XML
 C14N vectors, JSON JCS vectors and refusals, YAML canonical forms, digest
-stability pins, equivalence outcomes across profiles, and structured diff
-outcomes.
+stability pins, equivalence outcomes across profiles, structured diff
+outcomes, and the RFC 6902/7396/5261 patch corpus (`patch_generate`,
+`patch_apply`, `merge_apply`, `merge_generate`).

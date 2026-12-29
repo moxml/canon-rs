@@ -18,13 +18,53 @@ use crate::util::ruby_json_float;
 /// (Ruby's `JSON::GeneratorError` equivalent).
 pub fn canonical_form(json: &str) -> Result<String> {
     let value = parser::parse(json)?;
-    let sorted = sort_keys(&value);
+    format_value(&value)
+}
+
+/// Sorts the keys of a [`JsonValue`] recursively (Ruby
+/// `sort_json_keys`: String codepoint order) and raises
+/// [`crate::Error::JsonNumberOutOfRange`] for non-finite floats.
+///
+/// # Errors
+///
+/// Returns [`crate::Error::JsonNumberOutOfRange`] for a non-finite
+/// number anywhere in the tree.
+pub(crate) fn format_value(value: &JsonValue) -> Result<String> {
+    let sorted = sort_keys(value);
     let mut out = String::new();
     write_pretty(&sorted, 0, &mut out)?;
     Ok(out)
 }
 
-fn sort_keys(value: &JsonValue) -> JsonValue {
+/// Compact JSON in Ruby `JSON.generate` shape (no sorting: callers
+/// sort first when they need canonical key order).
+///
+/// # Errors
+///
+/// Returns [`crate::Error::JsonNumberOutOfRange`] for a non-finite
+/// number.
+pub(crate) fn generate_compact(value: &JsonValue) -> Result<String> {
+    let mut out = String::new();
+    write_compact(value, &mut out)?;
+    Ok(out)
+}
+
+/// Pretty JSON in Ruby `JSON.pretty_generate` shape (preserving key
+/// order, the `Canon::Patch.serialize` shape).
+///
+/// # Errors
+///
+/// Returns [`crate::Error::JsonNumberOutOfRange`] for a non-finite
+/// number.
+pub(crate) fn generate_pretty(value: &JsonValue) -> Result<String> {
+    let mut out = String::new();
+    write_pretty(value, 0, &mut out)?;
+    Ok(out)
+}
+
+/// Recursively sorts object keys (Ruby's codepoint String order),
+/// matching `JsonFormatter.sort_json_keys`.
+pub(crate) fn sort_keys(value: &JsonValue) -> JsonValue {
     match value {
         JsonValue::Object(entries) => {
             let mut sorted: Vec<(String, JsonValue)> = entries
@@ -37,6 +77,35 @@ fn sort_keys(value: &JsonValue) -> JsonValue {
         JsonValue::Array(items) => JsonValue::Array(items.iter().map(sort_keys).collect()),
         other => other.clone(),
     }
+}
+
+fn write_compact(value: &JsonValue, out: &mut String) -> Result<()> {
+    match value {
+        JsonValue::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_compact(item, out)?;
+            }
+            out.push(']');
+        }
+        JsonValue::Object(entries) => {
+            out.push('{');
+            for (index, (key, item)) in entries.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_string(key, out);
+                out.push(':');
+                write_compact(item, out)?;
+            }
+            out.push('}');
+        }
+        other => write_scalar(other, out)?,
+    }
+    Ok(())
 }
 
 fn write_pretty(value: &JsonValue, indent: usize, out: &mut String) -> Result<()> {

@@ -8,6 +8,13 @@ pub use compare::{compare_with, compare_with_options};
 pub use emitter::canonical_form;
 pub use parser::parse;
 
+/// Canonical YAML bytes for an already-parsed value (key-sorted
+/// `YamlFormatter` dump).
+#[must_use]
+pub(crate) fn canonical_dump(value: &YamlValue) -> String {
+    emitter::dump(&emitter::sort_keys(value))
+}
+
 use crate::util::ruby_float_to_s;
 
 /// A YAML value in the supported canonical subset.
