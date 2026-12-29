@@ -178,3 +178,41 @@ pub fn diff(format: &str, first: &str, second: &str, profile: &str) -> Result<St
         .map_err(js_err)?;
     Ok(comparison_json(&result).to_string())
 }
+
+/// Generate a patch document taking `from` to `to` in `format`:
+/// RFC 6902 operations as compact JSON text for JSON/YAML, an RFC 5261
+/// `<diff>` document for XML.
+#[wasm_bindgen]
+pub fn patch_generate(format: &str, from: &str, to: &str) -> Result<String, JsError> {
+    let generated = crate::patch::generate(from, to, format_from(format)?).map_err(js_err)?;
+    match generated {
+        crate::patch::GeneratedPatch::Operations(ops) => {
+            crate::patch::serialize(&ops, false).map_err(js_err)
+        }
+        crate::patch::GeneratedPatch::Xml(document) => Ok(document),
+    }
+}
+
+/// Apply a patch document to `document` in `format` (`patch` is a JSON
+/// operations document for JSON/YAML, an RFC 5261 `<diff>` document for
+/// XML) and return the patched document in the format's canonical form.
+#[wasm_bindgen]
+pub fn patch_apply(format: &str, document: &str, patch: &str) -> Result<String, JsError> {
+    crate::patch::apply(document, patch, format_from(format)?).map_err(js_err)
+}
+
+/// Apply an RFC 7396 JSON Merge Patch and return the canonical form of
+/// the patched document.
+#[wasm_bindgen]
+pub fn merge_patch(format: &str, target: &str, patch: &str) -> Result<String, JsError> {
+    crate::patch::merge_patch(target, patch, format_from(format)?).map_err(js_err)
+}
+
+/// Generate the RFC 7396 merge patch taking `from` to `to`, as compact
+/// JSON text.
+#[wasm_bindgen]
+pub fn merge_generate(format: &str, from: &str, to: &str) -> Result<String, JsError> {
+    crate::patch::merge_generate(from, to, format_from(format)?)
+        .and_then(|value| value.to_json())
+        .map_err(js_err)
+}

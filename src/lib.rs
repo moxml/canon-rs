@@ -22,6 +22,7 @@ mod error;
 mod format;
 mod html;
 mod json;
+pub mod patch;
 mod util;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
 mod wasmface;
@@ -38,13 +39,14 @@ pub use compare::{
 pub use error::{Error, Result};
 pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
+pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
 #[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;
 
 /// The wasm bundle ships without the YAML engine (see the `wasm`
 /// feature): every YAML surface refuses explicitly instead of degrading.
 #[cfg(target_arch = "wasm32")]
-fn yaml_unavailable_in_wasm() -> Error {
+pub(crate) fn yaml_unavailable_in_wasm() -> Error {
     Error::UnsupportedFormat(
         "yaml is not available in the wasm bundle (the yeptris engine has no freestanding wasm build)"
             .to_string(),

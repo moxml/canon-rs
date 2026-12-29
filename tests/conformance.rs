@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use canon_rs::patch::{self, GeneratedPatch};
 use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, canonical_form_with, compare,
     diff_with_profile, equivalent, equivalent_with_profile, jcs_canonicalize, jcs_serialize,
@@ -37,6 +38,33 @@ fn profile_from(name: &str) -> Profile {
         "content_only" => Profile::ContentOnly,
         other => panic!("unknown profile {other}"),
     }
+}
+
+fn patch_format(name: &str) -> Format {
+    match name {
+        "json" => Format::Json,
+        "yaml" => Format::Yaml,
+        "xml" => Format::Xml,
+        other => panic!("unknown patch format {other}"),
+    }
+}
+
+fn assert_patch_error(error: &Error, kind: Option<&str>, expected: &str, label: &str) {
+    match kind {
+        Some("unrepresentable") => assert!(
+            matches!(error, Error::PatchUnrepresentable(_)),
+            "{label}: unexpected error variant {error:?}"
+        ),
+        _ => assert!(
+            matches!(error, Error::PatchError { .. }),
+            "{label}: unexpected error variant {error:?}"
+        ),
+    }
+    let message = error.to_string();
+    assert!(
+        message.contains(expected),
+        "{label}: error message {message:?} lacks {expected:?}"
+    );
 }
 
 #[test]
@@ -650,6 +678,105 @@ fn string_format_compares_plain_text() {
 fn html_goldens() -> Value {
     let raw = read_fixture("html_conformance.json");
     serde_json::from_str(&raw).expect("html_conformance.json is valid JSON")
+}
+
+#[test]
+fn patch_goldens_match_ruby_canon() {
+    let gold = goldens();
+    let section = &gold["patch"];
+
+    for (name, case) in section["patch_generate"].as_object().unwrap() {
+        let format = patch_format(case["format"].as_str().unwrap());
+        let generated = patch::generate(
+            case["from"].as_str().unwrap(),
+            case["to"].as_str().unwrap(),
+            format,
+        );
+        if let Some(expected) = case["error"].as_str() {
+            let error = generated.expect_err("expected patch generation error");
+            assert_patch_error(
+                &error,
+                case["error_kind"].as_str(),
+                expected,
+                &format!("patch_generate/{name}"),
+            );
+            continue;
+        }
+        let generated = generated.unwrap_or_else(|error| panic!("patch_generate/{name}: {error}"));
+        match generated {
+            GeneratedPatch::Operations(ops) => {
+                let text = patch::serialize(&ops, false).unwrap();
+                let actual: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(actual, case["patch"], "patch_generate/{name}: operations");
+            }
+            GeneratedPatch::Xml(diff) => {
+                assert_eq!(
+                    Value::String(diff),
+                    case["patch"],
+                    "patch_generate/{name}: XML diff"
+                );
+            }
+        }
+    }
+
+    for (name, case) in section["patch_apply"].as_object().unwrap() {
+        let format = patch_format(case["format"].as_str().unwrap());
+        let patch_text = match &case["patch"] {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).unwrap(),
+        };
+        let actual = patch::apply(case["document"].as_str().unwrap(), &patch_text, format);
+        if let Some(expected) = case["error"].as_str() {
+            let error = actual.expect_err("expected patch apply error");
+            assert_patch_error(
+                &error,
+                case["error_kind"].as_str(),
+                expected,
+                &format!("patch_apply/{name}"),
+            );
+        } else {
+            let actual = actual.unwrap_or_else(|error| panic!("patch_apply/{name}: {error}"));
+            assert_eq!(
+                actual,
+                case["result"].as_str().unwrap(),
+                "patch_apply/{name}: result"
+            );
+        }
+    }
+
+    for (name, case) in section["merge_apply"].as_object().unwrap() {
+        let format = patch_format(case["format"].as_str().unwrap());
+        let patch_text = serde_json::to_string(&case["patch"]).unwrap();
+        let actual = patch::merge_patch(case["target"].as_str().unwrap(), &patch_text, format)
+            .unwrap_or_else(|error| panic!("merge_apply/{name}: {error}"));
+        assert_eq!(
+            actual,
+            case["result"].as_str().unwrap(),
+            "merge_apply/{name}"
+        );
+    }
+
+    for (name, case) in section["merge_generate"].as_object().unwrap() {
+        let format = patch_format(case["format"].as_str().unwrap());
+        let generated = patch::merge_generate(
+            case["from"].as_str().unwrap(),
+            case["to"].as_str().unwrap(),
+            format,
+        );
+        if let Some(expected) = case["error"].as_str() {
+            let error = generated.expect_err("expected merge_generate error");
+            assert_patch_error(
+                &error,
+                case["error_kind"].as_str(),
+                expected,
+                &format!("merge_generate/{name}"),
+            );
+        } else {
+            let value = generated.unwrap_or_else(|error| panic!("merge_generate/{name}: {error}"));
+            let actual: Value = serde_json::from_str(&value.to_json().unwrap()).unwrap();
+            assert_eq!(actual, case["patch"], "merge_generate/{name}: patch");
+        }
+    }
 }
 
 #[test]
