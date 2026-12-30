@@ -485,8 +485,8 @@ int main(void) {
 
     /* Non-UTF-8 input bytes. */
     {
-      const char invalid_utf8[] = {(char)0xff, (char)0xfe};
-      result = canon_canonical_form("json", invalid_utf8,
+      const unsigned char invalid_utf8[] = {0xffu, 0xfeu};
+      result = canon_canonical_form("json", (const char *)invalid_utf8,
                                     sizeof(invalid_utf8));
       expect_error(result, CANON_ERROR_INVALID_ARGUMENT, "invalid utf-8");
     }
