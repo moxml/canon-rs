@@ -1,0 +1,27 @@
+[package]
+name = "canon-c"
+version = "0.1.6"
+edition = "2021"
+rust-version = "1.85"
+description = "Stable C ABI (libcanon) over canon-rs — canonical forms, digests, equivalence, diff, merge and patch for XML, JSON, YAML and HTML"
+license = "MIT"
+repository = "https://github.com/moxml/canon-rs"
+homepage = "https://www.moxml.org"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "canon"
+path = "src/lib.rs"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+canon-rs = { path = ".." }
+serde_json = "1"
+
+[features]
+default = []
+# Compile the leptris and yeptris engines from their bundled sources
+# (the self-contained artifact build; the same lane the canon-py wheels
+# and the root crate's `vendored` feature use).
+vendored = ["canon-rs/vendored"]

@@ -35,6 +35,9 @@ mod xml;
 #[cfg(not(target_arch = "wasm32"))]
 mod yaml;
 
+/// The canon-rs crate version (`Cargo.toml`, e.g. `"0.1.6"`).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use compare::{
     AttributeOrder, AttributeValues, CommentsBehavior, CompareOptions, ComparisonResult,
     CustomMatchOptions, DiffCode, DiffValue, Difference, Dimension, ElementPosition,

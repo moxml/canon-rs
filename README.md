@@ -7,7 +7,8 @@ YAML, and HTML — byte-identical to the Ruby `canon` gem. It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
 bindings live in their own repositories: [canon](https://github.com/moxml/canon)
 (Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
-[canon-ts](https://github.com/moxml/canon-ts) (TypeScript and WASM).
+[canon-ts](https://github.com/moxml/canon-ts) (TypeScript and WASM). The
+stable C ABI (`libcanon`) lives in [`canon-c/`](canon-c/README.md).
 
 ## API
 
@@ -476,6 +477,46 @@ bundle ships without YAML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
 release — the artifact [moxml/canon-ts](https://github.com/moxml/canon-ts)
 pins.
+
+### C ABI (`libcanon`)
+
+The `canon-c/` crate is the stable C ABI over canon-rs for C, Go (cgo),
+Java (JNI/Panama), .NET, PHP and other C-ABI consumers. It builds the
+shared library (`libcanon.so` / `libcanon.dylib` / `canon.dll`), the
+static library (`libcanon.a` / `canon.lib`) and an rlib from the
+repository's own core crate, with the committed header
+[`canon-c/include/canon.h`](canon-c/include/canon.h).
+
+```bash
+canon-c/tests/c/run.sh        # builds canon-c (--features vendored), compiles and runs the C smoke test
+cargo test --manifest-path canon-c/Cargo.toml --features vendored
+```
+
+The ABI is versioned independently of the crate: `CANON_ABI_VERSION`
+(currently 1) in the header and `canon_abi_version()` at runtime;
+`canon_version()` returns the wrapped canon-rs version. Every
+data-producing call returns an opaque `canon_result *` read with
+`canon_result_status` / `canon_result_data` / `canon_result_len` and
+released with `canon_result_free`; failures set a thread-local message
+returned by `canon_last_error()` (freed with `canon_string_free()`); no
+panic crosses the ABI (internal panics surface as `CANON_ERROR_PANIC`).
+
+Exports: `canon_canonical_form`, `canon_canonical_bytes`,
+`canon_canonical_digest`, `canon_ruby_canonical_form`,
+`canon_ruby_canonical_digest`, `canon_jcs_canonicalize`,
+`canon_equivalent`, `canon_diff` (JSON text), `canon_merge` (JSON text:
+`merged`, `clean`, `conflicts`), `canon_patch_generate`,
+`canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate` —
+the same surface and JSON result shapes as the wasm bundle.
+
+`.github/workflows/c-abi.yml` builds canon-c and runs the C smoke test
+(`canon-c/tests/c/smoke.c`, linked against the shared library) on Linux,
+macOS and Windows, and on a published release attaches
+`canon-c-<version>-<target>.tar.gz` (Linux/macOS: `canon.h`, shared and
+static libraries) or `.zip` (Windows: `canon.h`, `canon.dll`,
+`canon.dll.lib`, `canon.lib`) to the GitHub release. See
+[`canon-c/README.md`](canon-c/README.md) for the consumer guide, linking
+examples and the full API reference.
 
 ## Development
 

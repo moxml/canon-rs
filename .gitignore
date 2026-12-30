@@ -1,4 +1,6 @@
 /target
+# The canon-c crate is its own workspace root (canon-c/Cargo.toml).
+/canon-c/target/
 pkg/
 # CI-only engine checkouts (.github/actions/build-engines clones them
 # into the workspace for the release build): cargo publish refuses an
