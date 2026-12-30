@@ -1,0 +1,114 @@
+name: C ABI
+
+# Builds canon-c (libcanon: the stable C ABI over canon-rs), compiles and
+# runs the C smoke test against canon-c/include/canon.h on Linux, macOS
+# and Windows, and attaches the per-platform C ABI archives to GitHub
+# releases (moxml/canon-rs#21, moxml/canon#454).
+#
+# Release archive layout:
+#   canon-c-<version>-<target>.tar.gz (Linux/macOS): canon.h, libcanon.so
+#     (or libcanon.dylib), libcanon.a
+#   canon-c-<version>-<target>.zip (Windows): canon.h, canon.dll,
+#     canon.dll.lib, canon.lib
+
+on:
+  pull_request:
+    paths:
+      - "canon-c/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/c-abi.yml"
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c-abi-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: C ABI smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build libcanon and run the C smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: canon-c/tests/c/run.sh
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - name: Build libcanon and run the C smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh canon-c/tests/c/run.ps1
+
+      - name: Package release artifact (Unix)
+        id: package_unix
+        if: github.event_name == 'release' && runner.os != 'Windows'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ARTIFACT="canon-c-${VERSION}-${{ matrix.target }}.tar.gz"
+          STAGE="canon-c-stage"
+          mkdir -p "$STAGE"
+          cp canon-c/include/canon.h "$STAGE/"
+          if [ -f canon-c/target/release/libcanon.so ]; then
+            cp canon-c/target/release/libcanon.so "$STAGE/"
+          else
+            cp canon-c/target/release/libcanon.dylib "$STAGE/"
+          fi
+          cp canon-c/target/release/libcanon.a "$STAGE/"
+          tar -czf "$ARTIFACT" -C "$STAGE" .
+          echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+          ls -l "$ARTIFACT"
+
+      - name: Package release artifact (Windows)
+        id: package_windows
+        if: github.event_name == 'release' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $artifact = "canon-c-$version-${{ matrix.target }}.zip"
+          $stage = "canon-c-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item canon-c\include\canon.h $stage
+          Copy-Item canon-c\target\release\canon.dll $stage
+          Copy-Item canon-c\target\release\canon.dll.lib $stage
+          Copy-Item canon-c\target\release\canon.lib $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath $artifact -Force
+          "artifact=$artifact" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UNIX_ARTIFACT: ${{ steps.package_unix.outputs.artifact }}
+          WINDOWS_ARTIFACT: ${{ steps.package_windows.outputs.artifact }}
+        run: |
+          ARTIFACT="${UNIX_ARTIFACT:-$WINDOWS_ARTIFACT}"
+          gh release upload "$GITHUB_REF_NAME" "$ARTIFACT" --clobber

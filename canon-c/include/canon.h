@@ -1,0 +1,305 @@
+/*
+ * canon.h — the stable C ABI of canon (libcanon) over canon-rs.
+ *
+ * Canonicalization, canonical digests, equivalence, structured comparison,
+ * structural three-way merge and patch (RFC 6902, RFC 5261, RFC 7396) for
+ * XML, JSON, YAML and HTML, backed by the one Rust implementation
+ * (canon-rs).
+ *
+ * ABI version
+ * -----------
+ * CANON_ABI_VERSION is the ABI version this header describes. A consumer
+ * checks canon_abi_version() == CANON_ABI_VERSION at load time. The ABI
+ * version is bumped on any incompatible change to the symbols, types or
+ * documented semantics below; canon_version() reports the wrapped canon-rs
+ * crate version separately.
+ *
+ * Symbol naming
+ * -------------
+ * Every exported symbol is prefixed `canon_`: data-producing functions are
+ * `canon_<verb>_<noun>` (e.g. canon_canonical_form, canon_patch_apply),
+ * the opaque result handle is `canon_result`, and its accessors are
+ * `canon_result_*`.
+ *
+ * Memory ownership
+ * ----------------
+ * - Every data-producing function returns an allocated canon_result*
+ *   handle. Read it with canon_result_status / canon_result_data /
+ *   canon_result_len, then release it with canon_result_free. Never call
+ *   free() on a canon_result.
+ * - canon_result_data returns a borrowed pointer valid only until the
+ *   result is freed. The payload is UTF-8 bytes of length *out_len, always
+ *   followed by a NUL byte at index *out_len (not counted in *out_len) for
+ *   C-string convenience. On a failed result the payload is the error
+ *   message.
+ * - canon_last_error() returns a newly allocated error string (or NULL);
+ *   release it with canon_string_free. canon_string_free(NULL) is a no-op.
+ * - canon_version() returns a static string valid for the process
+ *   lifetime; do NOT free it.
+ * - canon_result_free(NULL) and canon_string_free(NULL) are no-ops.
+ *
+ * Strings and input validation
+ * ----------------------------
+ * - `format` is a NUL-terminated ASCII format name: "xml", "json", "yaml"
+ *   (or "yml"), "html", "html4", "html5" or "string" (comparison-only).
+ * - `profile` is a NUL-terminated comparison profile name: "default",
+ *   "strict", "rendered", "spec_friendly", "content_only", "html4" or
+ *   "html5". NULL or an empty string selects "default".
+ * - Every document, patch and patch-document input is an explicit
+ *   (pointer, length) pair of UTF-8 bytes; it need not be NUL-terminated,
+ *   and embedded NUL bytes are passed through as data. A NULL pointer with
+ *   length 0 is the empty document; a NULL pointer with a non-zero length
+ *   is CANON_ERROR_INVALID_ARGUMENT. An unknown format or profile is
+ *   CANON_ERROR_UNSUPPORTED; bytes that are not valid UTF-8 are
+ *   CANON_ERROR_INVALID_ARGUMENT.
+ *
+ * Error handling
+ * --------------
+ * - Status-only functions (canon_equivalent) return a canon_status
+ *   directly. Data-producing functions return a canon_result whose
+ *   canon_result_status is CANON_OK or an error code.
+ * - On every failure the calling thread's last-error slot is set. Every
+ *   data-producing or comparison call clears that slot before it runs;
+ *   canon_last_error() copies the slot (the copy is owned by the caller)
+ *   without clearing it. Result accessors and free functions do not touch
+ *   the slot.
+ * - The slot is thread-local: each thread has its own error. All functions
+ *   are reentrant, and a result handle is independent of the call stack
+ *   that produced it.
+ * - No panic crosses the ABI: an internal panic is caught and reported as
+ *   CANON_ERROR_PANIC with a message in the last-error slot.
+ *
+ * Status codes
+ * ------------
+ * CANON_OK                     success
+ * CANON_ERROR_INVALID_ARGUMENT NULL required pointer, bad length/target or
+ *                              non-UTF-8 input
+ * CANON_ERROR_UNSUPPORTED      unsupported format, profile, patch format
+ *                              (HTML has no patch layer) or merge format
+ *                              (only JSON and YAML merge)
+ * CANON_ERROR_PARSE            malformed XML/HTML/JSON/YAML, a C14N or JCS
+ *                              refusal, or an unsupported YAML construct
+ * CANON_ERROR_PATCH            a patch operation failed, or a document
+ *                              cannot be expressed as the requested patch
+ *                              format
+ * CANON_ERROR_PANIC            internal panic caught at the ABI boundary
+ *
+ * Result formats
+ * --------------
+ * canon_diff returns JSON text (object keys sorted):
+ *   {
+ *     "differences": [ { "code": "...", "dimension": "...", "normative": bool,
+ *                        "path": "...", "reason": "...",
+ *                        "value_a": <value|null>, "value_b": <value|null> } ],
+ *     "equivalent": bool,
+ *     "format": "json",
+ *     "profile": "default",
+ *     "profile_definition": null | "name",
+ *     "summary": "..."
+ *   }
+ *
+ * canon_merge returns JSON text (object keys sorted):
+ *   {
+ *     "clean": bool,
+ *     "conflicts": [ { "base": <value|null>, "ours": <value|null>,
+ *                      "path": "/pointer", "reason": "value|add_add|
+ *                      modify_delete|sequence_overlap",
+ *                      "theirs": <value|null> } ],
+ *     "merged": "<merged document in canonical form>"
+ *   }
+ *
+ * canon_patch_generate returns RFC 6902 operations as compact JSON text
+ * for JSON/YAML, or an RFC 5261 <diff> document for XML. canon_patch_apply
+ * returns the patched document in the format's canonical form.
+ * canon_merge_patch returns the RFC 7396-patched document in canonical
+ * form; canon_merge_generate returns the RFC 7396 patch as compact JSON.
+ *
+ * Thread safety
+ * -------------
+ * Every function may be called concurrently from multiple threads. Result
+ * handles are not internally shared: free each on any thread exactly once.
+ */
+
+#ifndef CANON_H
+#define CANON_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ABI version described by this header (see canon_abi_version). */
+#define CANON_ABI_VERSION 1
+
+/* Export/import decoration hook. Empty by default: the shared library
+ * exports every canon_* symbol, and the Windows import library links
+ * without __declspec(dllimport). Consumers may predefine CANON_API. */
+#ifndef CANON_API
+#define CANON_API
+#endif
+
+/* Status code of a canon ABI call. */
+typedef enum canon_status {
+  CANON_OK = 0,
+  CANON_ERROR_INVALID_ARGUMENT = 1,
+  CANON_ERROR_UNSUPPORTED = 2,
+  CANON_ERROR_PARSE = 3,
+  CANON_ERROR_PATCH = 4,
+  CANON_ERROR_PANIC = 5
+} canon_status;
+
+/* Opaque result handle. Free with canon_result_free. */
+typedef struct canon_result canon_result;
+
+/* -- version ------------------------------------------------------------- */
+
+/* Returns CANON_ABI_VERSION. */
+CANON_API uint32_t canon_abi_version(void);
+
+/* Returns the wrapped canon-rs crate version as a static NUL-terminated
+ * string (e.g. "0.1.6"). Valid for the process lifetime; do not free. */
+CANON_API const char *canon_version(void);
+
+/* -- canonical forms and digests ----------------------------------------- */
+
+/* Canonical form of input in format, as UTF-8 text.
+ *
+ * XML: Inclusive C14N 1.1 with comments dropped (the canonical digest
+ * shape). JSON: RFC 8785 JCS. YAML: canon's key-sorted canonical form.
+ * HTML: the HTML canonical form. */
+CANON_API canon_result *canon_canonical_form(const char *format,
+                                             const char *input,
+                                             size_t input_len);
+
+/* Canonical form as UTF-8 bytes (same bytes as canon_canonical_form). */
+CANON_API canon_result *canon_canonical_bytes(const char *format,
+                                              const char *input,
+                                              size_t input_len);
+
+/* Lowercase SHA-256 hex digest of the canonical form (64 ASCII bytes). */
+CANON_API canon_result *canon_canonical_digest(const char *format,
+                                               const char *input,
+                                               size_t input_len);
+
+/* Ruby Canon.format parity: for JSON, Ruby's sorted pretty-print form
+ * (distinct from RFC 8785 JCS); other formats match canon_canonical_form. */
+CANON_API canon_result *canon_ruby_canonical_form(const char *format,
+                                                  const char *input,
+                                                  size_t input_len);
+
+/* Ruby Canon.digest parity: SHA-256 hex of canon_ruby_canonical_form. */
+CANON_API canon_result *canon_ruby_canonical_digest(const char *format,
+                                                    const char *input,
+                                                    size_t input_len);
+
+/* RFC 8785 JCS canonicalization of JSON text. */
+CANON_API canon_result *canon_jcs_canonicalize(const char *input,
+                                               size_t input_len);
+
+/* -- comparison ---------------------------------------------------------- */
+
+/* Sets *out_equivalent to 1 when first and second are canonically
+ * equivalent under profile, 0 otherwise, and returns CANON_OK. */
+CANON_API canon_status canon_equivalent(const char *format,
+                                        const char *first,
+                                        size_t first_len,
+                                        const char *second,
+                                        size_t second_len,
+                                        const char *profile,
+                                        int *out_equivalent);
+
+/* Structured comparison under profile. Returns JSON text: format, profile,
+ * profile_definition, equivalent, summary, differences. */
+CANON_API canon_result *canon_diff(const char *format,
+                                   const char *first,
+                                   size_t first_len,
+                                   const char *second,
+                                   size_t second_len,
+                                   const char *profile);
+
+/* -- structural three-way merge ------------------------------------------ */
+
+/* Three-way merge of base, ours and theirs in format (JSON or YAML; other
+ * formats return CANON_ERROR_UNSUPPORTED). Returns JSON text: merged
+ * (canonical form, ours wins at conflicts), clean, conflicts. */
+CANON_API canon_result *canon_merge(const char *format,
+                                    const char *base,
+                                    size_t base_len,
+                                    const char *ours,
+                                    size_t ours_len,
+                                    const char *theirs,
+                                    size_t theirs_len);
+
+/* -- patch --------------------------------------------------------------- */
+
+/* Generate a patch from from to to: RFC 6902 JSON operations as compact
+ * JSON text for JSON/YAML, an RFC 5261 <diff> document for XML. */
+CANON_API canon_result *canon_patch_generate(const char *format,
+                                             const char *from,
+                                             size_t from_len,
+                                             const char *to,
+                                             size_t to_len);
+
+/* Apply a patch document to document and return the patched document in
+ * the format's canonical form. patch is an RFC 6902 operations document
+ * for JSON/YAML or an RFC 5261 <diff> document for XML. */
+CANON_API canon_result *canon_patch_apply(const char *format,
+                                          const char *document,
+                                          size_t document_len,
+                                          const char *patch,
+                                          size_t patch_len);
+
+/* Apply an RFC 7396 JSON Merge Patch to target and return the patched
+ * document in the format's canonical form. */
+CANON_API canon_result *canon_merge_patch(const char *format,
+                                          const char *target,
+                                          size_t target_len,
+                                          const char *patch,
+                                          size_t patch_len);
+
+/* Generate the RFC 7396 JSON Merge Patch from from to to, as compact JSON
+ * text. */
+CANON_API canon_result *canon_merge_generate(const char *format,
+                                             const char *from,
+                                             size_t from_len,
+                                             const char *to,
+                                             size_t to_len);
+
+/* -- result handle ------------------------------------------------------- */
+
+/* Status of result; CANON_ERROR_INVALID_ARGUMENT when result is NULL. */
+CANON_API canon_status canon_result_status(const canon_result *result);
+
+/* Borrowed pointer to the result payload (canonical text, JSON text, digest
+ * or error message). *out_len (when out_len is non-NULL) receives the
+ * payload length in bytes, excluding the trailing NUL byte written at
+ * index *out_len. The pointer is valid until canon_result_free(result).
+ * Returns NULL (and stores 0 in *out_len) when result is NULL. */
+CANON_API const char *canon_result_data(const canon_result *result,
+                                        size_t *out_len);
+
+/* Payload length in bytes (excluding the trailing NUL). 0 when result is
+ * NULL. */
+CANON_API size_t canon_result_len(const canon_result *result);
+
+/* Frees a result handle. NULL is a no-op. */
+CANON_API void canon_result_free(canon_result *result);
+
+/* -- last error ---------------------------------------------------------- */
+
+/* Returns a newly allocated copy of the calling thread's last error
+ * message, or NULL when the last data-producing/comparison call on this
+ * thread succeeded. Free it with canon_string_free. Does not clear the
+ * slot. */
+CANON_API char *canon_last_error(void);
+
+/* Frees a string returned by canon_last_error. NULL is a no-op. */
+CANON_API void canon_string_free(char *string);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CANON_H */
