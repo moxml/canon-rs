@@ -4,8 +4,10 @@
 //! sibling is a text node (mixed-content state) or when it is the
 //! element's only child (a whitespace-only leaf such as
 //! `<spec>\n</spec>`). CDATA is literal content and never enters the
-//! mixed-content state; a kept CR serializes as `&#xD;`; `xml:space`
-//! is not consulted. Goldens are Ruby canon 0.3.148 bytes.
+//! mixed-content state; a kept CR serializes as `&#xD;`; an inherited
+//! `xml:space="preserve"` suspends the drop until `xml:space="default"`
+//! (libxml2 areBlanks; leptris/leptris#2591). Goldens are Ruby canon
+//! bytes.
 //!
 //! The two previously excluded magnus differential fixtures
 //! (`isodoc-blockquotes-expected.xml`, `isodoc-figures-spec-2-prex.xml`)
@@ -105,13 +107,29 @@ fn kept_carriage_return_serializes_as_character_reference() {
 }
 
 #[test]
-fn xml_space_is_not_consulted() {
-    // Ruby canon's prune_ignorable_blanks (like libxml2 areBlanks)
-    // does not read xml:space: indentation around element children
-    // still drops.
+fn xml_space_preserve_keeps_blank_runs() {
+    // libxml2 areBlanks (leptris/leptris#2591): xml:space="preserve"
+    // suspends the blank-run drop for the element and its descendants;
+    // xml:space="default" restores the heuristic.
     assert_eq!(
         canonical_form(Format::Xml, "<r xml:space=\"preserve\">\n  <a/>\n</r>").unwrap(),
-        "<r xml:space=\"preserve\"><a></a></r>"
+        "<r xml:space=\"preserve\">\n  <a></a>\n</r>"
+    );
+    assert_eq!(
+        canonical_form(
+            Format::Xml,
+            "<r xml:space=\"preserve\">\n  <a>\n    <x/>\n  </a>\n</r>"
+        )
+        .unwrap(),
+        "<r xml:space=\"preserve\">\n  <a>\n    <x></x>\n  </a>\n</r>"
+    );
+    assert_eq!(
+        canonical_form(
+            Format::Xml,
+            "<r xml:space=\"preserve\">\n  <b xml:space=\"default\">\n    <c/>\n  </b>\n</r>"
+        )
+        .unwrap(),
+        "<r xml:space=\"preserve\">\n  <b xml:space=\"default\"><c></c></b>\n</r>"
     );
 }
 
