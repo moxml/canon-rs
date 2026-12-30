@@ -3,8 +3,9 @@
 //! lanes drop whitespace-only character runs under canon's own
 //! per-element classification (Ruby `WhitespacePolicy.prune_ignorable_blanks`
 //! — a blank run is indentation between elements, and survives after
-//! character data or as an element's only child; `xml:space` is not
-//! consulted), relative namespace URIs are refused, and the canonical
+//! character data or as an element's only child; `xml:space="preserve"`
+//! suspends the drop until `xml:space="default"`, matching libxml2's
+//! areBlanks), relative namespace URIs are refused, and the canonical
 //! bytes match the Ruby reference processors.
 //!
 //! * [`canonicalize`] — inclusive C14N 1.1 (`Canon::Xml::C14n.canonicalize`).
@@ -23,7 +24,7 @@ use leptris::{
 
 use crate::error::{Error, Result};
 
-use super::model::{build_model, ModelOptions, NodeId, NodeType, XmlModel};
+use super::model::{build_model, ModelOptions, NodeId, NodeType, XmlModel, XML_NAMESPACE_URI};
 use super::render;
 use super::selection;
 
@@ -419,42 +420,74 @@ fn document_level_nodes_participate(doc: &Document, with_comments: bool) -> bool
 }
 
 /// Parses XML for the inclusive C14N lanes and applies canon's
-/// per-element blank-run classification (mirroring Ruby canon 0.3.148's
+/// per-element blank-run classification (mirroring Ruby canon's
 /// `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks`): the parse
 /// keeps every text node (no engine parse flag), and one tree pass
 /// drops the blank runs that are formatting between elements.
 ///
 /// The classification is owned here rather than delegated to the
 /// engine's `DROP_WS_TEXT` flag: engine main makes `DROP_WS_TEXT`
-/// honor `xml:space="preserve"` (leptris/leptris#2591), which Ruby
-/// canon 0.3.148 does not do, so the canonical bytes must not depend
-/// on the engine version.
+/// honor `xml:space="preserve"` (leptris/leptris#2591), and the
+/// canon-owned rule follows libxml2's areBlanks `xml:space` handling
+/// identically on every engine version.
 fn parse_c14n_data_model(xml: &str) -> Result<Document> {
     let doc = parse_c14n_document(xml, 0)?;
     prune_ignorable_blanks(&doc)?;
     Ok(doc)
 }
 
-/// Ruby `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks`: drop
-/// the whitespace-only non-CDATA text nodes that are indentation
-/// between elements.
+/// Ruby `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks` (with
+/// libxml2 areBlanks `xml:space` handling): drop the whitespace-only
+/// non-CDATA text nodes that are indentation between elements.
 ///
 /// A blank text node survives when an earlier sibling is a non-CDATA
 /// text node (the mixed-content state — once character data has
-/// attached to the element, later blank runs are content), or when the
+/// attached to the element, later blank runs are content), when the
 /// node is the element's only child (a whitespace-only leaf such as
-/// `<spec>\n</spec>`). A CDATA section is literal content, never a
+/// `<spec>\n</spec>`), or when the element inherits
+/// `xml:space="preserve"` (suspended until a descendant sets
+/// `xml:space="default"`). A CDATA section is literal content, never a
 /// blank-run candidate, and does not enter the mixed-content state.
-/// `xml:space` is not consulted. Document-level children are not
-/// pruned (the data model carries no root text children).
+/// Document-level children are not pruned (the data model carries no
+/// root text children).
 fn prune_ignorable_blanks(doc: &Document) -> Result<()> {
     if let Some(root) = doc.root() {
-        prune_element_blanks(&root)?;
+        prune_element_blanks(&root, false)?;
     }
     Ok(())
 }
 
-fn prune_element_blanks(element: &Element<'_>) -> Result<()> {
+/// Effective `xml:space` state for one element: `xml:space="preserve"`
+/// suspends the blank-run drop for the element and its descendants;
+/// `xml:space="default"` restores the heuristic; any other value
+/// inherits the ancestor state (`xml:space` is an XML-namespace
+/// attribute, matched by namespace URI and local name).
+fn element_preserves_space(element: &Element<'_>, inherited: bool) -> Result<bool> {
+    let rows = element
+        .attribute_rows()
+        .map_err(|error| Error::C14n(error.to_string()))?;
+    for row in rows {
+        let local = match row.prefix.as_deref() {
+            Some(prefix) => row
+                .name
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_prefix(':'))
+                .unwrap_or(&row.name),
+            None => row.name.as_str(),
+        };
+        if local == "space" && row.namespace.as_deref() == Some(XML_NAMESPACE_URI) {
+            return Ok(match row.value.as_str() {
+                "preserve" => true,
+                "default" => false,
+                _ => inherited,
+            });
+        }
+    }
+    Ok(inherited)
+}
+
+fn prune_element_blanks(element: &Element<'_>, inherited_preserve: bool) -> Result<()> {
+    let preserve = element_preserves_space(element, inherited_preserve)?;
     let children: Vec<Node<'_>> = element.child_nodes().collect();
     if children.is_empty() {
         return Ok(());
@@ -469,7 +502,7 @@ fn prune_element_blanks(element: &Element<'_>) -> Result<()> {
                 let blank = content
                     .chars()
                     .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-                if blank && !(seen_text || only_child) {
+                if blank && !preserve && !(seen_text || only_child) {
                     child
                         .remove()
                         .map_err(|error| Error::C14n(error.to_string()))?;
@@ -479,7 +512,7 @@ fn prune_element_blanks(element: &Element<'_>) -> Result<()> {
             }
             NodeKind::Element => {
                 if let Some(child_element) = child.element() {
-                    prune_element_blanks(&child_element)?;
+                    prune_element_blanks(&child_element, preserve)?;
                 }
             }
             // CDATA is literal content (kept, and not mixed-content

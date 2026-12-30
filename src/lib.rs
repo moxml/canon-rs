@@ -9,8 +9,8 @@
 //!   (`WhitespacePolicy.prune_ignorable_blanks`: a whitespace-only run
 //!   is dropped only as indentation between elements; it survives
 //!   after character data or as an element's only child, CDATA is
-//!   literal, and `xml:space` is not consulted), matching
-//!   `Canon.digest_xml` byte-for-byte.
+//!   literal, and `xml:space="preserve"` suspends the drop until
+//!   `xml:space="default"`), matching `Canon.digest_xml` byte-for-byte.
 //! * [`Format::Json`] — RFC 8785 JSON Canonicalization Scheme (JCS),
 //!   matching `Canon::Json::JCS`.
 //! * [`Format::Yaml`] — deterministic key-sorted YAML matching
