@@ -11,10 +11,11 @@ use wasm_bindgen::JsError;
 
 use crate::{
     canonical_bytes as rs_canonical_bytes, canonical_digest as rs_canonical_digest,
-    canonical_form_with as rs_canonical_form_with, diff_with_profile, equivalent_with_profile,
+    canonical_form_with as rs_canonical_form_with, canonicalize_exclusive_with,
+    canonicalize_subset, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize as rs_jcs_canonicalize, ruby_canonical_digest as rs_ruby_canonical_digest,
     ruby_canonical_form as rs_ruby_canonical_form, CanonicalizeOptions, ComparisonResult,
-    DiffValue, Error, Format, Profile,
+    DiffValue, Error, ExclusiveC14nOptions, Format, Profile,
 };
 
 /// Every refusal crosses the boundary as a proper JS `Error` carrying
@@ -152,6 +153,33 @@ pub fn ruby_canonical_form(format: &str, content: &str) -> Result<String, JsErro
 #[wasm_bindgen]
 pub fn ruby_canonical_digest(format: &str, content: &str) -> Result<String, JsError> {
     rs_ruby_canonical_digest(format_from(format)?, content).map_err(js_err)
+}
+
+/// W3C Exclusive XML Canonicalization (REC xml-exc-c14n), whole
+/// document or an XPath-selected subset: `inclusive_ns_prefixes` is
+/// the InclusiveNamespaces PrefixList (`#default` / bare prefixes) and
+/// `xpath` the C14N selection expression (null/undefined for the whole
+/// document).
+#[wasm_bindgen]
+pub fn xml_excl_c14n(
+    xml: &str,
+    with_comments: bool,
+    inclusive_ns_prefixes: Vec<String>,
+    xpath: Option<String>,
+) -> Result<String, JsError> {
+    let options = ExclusiveC14nOptions {
+        with_comments,
+        inclusive_ns_prefixes,
+        xpath,
+    };
+    canonicalize_exclusive_with(xml, &options).map_err(js_err)
+}
+
+/// Canonical XML 1.1 node-set (subset) canonicalization selected by an
+/// XPath expression.
+#[wasm_bindgen]
+pub fn xml_c14n_subset(xml: &str, xpath: &str, with_comments: bool) -> Result<String, JsError> {
+    canonicalize_subset(xml, xpath, with_comments).map_err(js_err)
 }
 
 /// RFC 8785 JCS canonicalization of JSON text.

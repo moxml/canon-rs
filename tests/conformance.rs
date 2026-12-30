@@ -6,10 +6,11 @@ use std::path::PathBuf;
 
 use canon_rs::patch::{self, GeneratedPatch};
 use canon_rs::{
-    canonical_bytes, canonical_digest, canonical_form, canonical_form_with, compare,
-    diff_with_profile, equivalent, equivalent_with_profile, jcs_canonicalize, jcs_serialize,
-    ruby_canonical_digest, ruby_canonical_form, CanonicalizeOptions, CompareOptions, DiffCode,
-    DiffValue, Dimension, Error, Format, JsonNumber, JsonValue, Profile,
+    canonical_bytes, canonical_digest, canonical_form, canonical_form_with,
+    canonicalize_exclusive_with, canonicalize_subset, compare, diff_with_profile, equivalent,
+    equivalent_with_profile, jcs_canonicalize, jcs_serialize, ruby_canonical_digest,
+    ruby_canonical_form, CanonicalizeOptions, CompareOptions, DiffCode, DiffValue, Dimension,
+    Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue, Profile,
 };
 use serde_json::Value;
 
@@ -95,6 +96,63 @@ fn xml_c14n_goldens_match_ruby_canon() {
                 .unwrap_or_else(|error| panic!("{name}: digest failed: {error}"));
             assert_eq!(actual_digest, digest, "{name}: canonical digest");
         }
+    }
+}
+
+#[test]
+fn xml_excl_c14n_goldens_match_ruby_canon() {
+    let gold = goldens();
+    for (name, case) in gold["xml_excl_c14n"].as_object().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let options = ExclusiveC14nOptions {
+            with_comments: case["with_comments"].as_bool().unwrap_or(false),
+            inclusive_ns_prefixes: case["inclusive_ns_prefixes"]
+                .as_array()
+                .map(|prefixes| {
+                    prefixes
+                        .iter()
+                        .map(|prefix| prefix.as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            xpath: case["xpath"].as_str().map(str::to_string),
+        };
+        if case.get("error").is_some() {
+            let error = canonicalize_exclusive_with(input, &options)
+                .expect_err("expected exclusive C14N refusal");
+            assert!(
+                matches!(error, Error::XmlRelativeNamespaceUri(_) | Error::C14n(_)),
+                "{name}: unexpected error variant {error:?}"
+            );
+            continue;
+        }
+        let expected = case["canonical"].as_str().unwrap();
+        let actual = canonicalize_exclusive_with(input, &options)
+            .unwrap_or_else(|error| panic!("{name}: exclusive C14N failed: {error}"));
+        assert_eq!(actual, expected, "{name}: exclusive C14N");
+    }
+}
+
+#[test]
+fn xml_c14n_subset_goldens_match_ruby_canon() {
+    let gold = goldens();
+    for (name, case) in gold["xml_c14n_subset"].as_object().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let xpath = case["xpath"].as_str().unwrap();
+        let with_comments = case["with_comments"].as_bool().unwrap_or(false);
+        if case.get("error").is_some() {
+            let error = canonicalize_subset(input, xpath, with_comments)
+                .expect_err("expected subset C14N refusal");
+            assert!(
+                matches!(error, Error::XmlRelativeNamespaceUri(_) | Error::C14n(_)),
+                "{name}: unexpected error variant {error:?}"
+            );
+            continue;
+        }
+        let expected = case["canonical"].as_str().unwrap();
+        let actual = canonicalize_subset(input, xpath, with_comments)
+            .unwrap_or_else(|error| panic!("{name}: subset C14N failed: {error}"));
+        assert_eq!(actual, expected, "{name}: subset C14N");
     }
 }
 

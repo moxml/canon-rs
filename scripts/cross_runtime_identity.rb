@@ -66,6 +66,50 @@ corpus.fetch("xml_c14n").each do |name, c|
   end
 end
 
+# Exclusive C14N (W3C REC xml-exc-c14n) and C14N subset
+# canonicalization (moxml/canon-rs#15): the released gem's
+# ExclusiveC14n / canonicalize_subset re-derive every row.
+corpus.fetch("xml_excl_c14n", {}).each do |name, c|
+  input = c.fetch("input")
+  with_comments = c.fetch("with_comments", false)
+  inclusive_ns_prefixes = c.fetch("inclusive_ns_prefixes", [])
+  xpath = c["xpath"]
+  if c.key?("error") || c["canonical"].is_a?(Hash)
+    expect_error("xml_excl_c14n/#{name}") do
+      Canon::Xml::ExclusiveC14n.canonicalize(
+        input,
+        with_comments: with_comments,
+        inclusive_ns_prefixes: inclusive_ns_prefixes,
+        xpath: xpath
+      )
+    end
+    next
+  end
+  actual = Canon::Xml::ExclusiveC14n.canonicalize(
+    input,
+    with_comments: with_comments,
+    inclusive_ns_prefixes: inclusive_ns_prefixes,
+    xpath: xpath
+  )
+  compare("xml_excl_c14n/#{name}", c.fetch("canonical"), actual)
+end
+
+corpus.fetch("xml_c14n_subset", {}).each do |name, c|
+  input = c.fetch("input")
+  xpath = c.fetch("xpath")
+  with_comments = c.fetch("with_comments", false)
+  if c.key?("error") || c["canonical"].is_a?(Hash)
+    expect_error("xml_c14n_subset/#{name}") do
+      Canon::Xml::C14n.canonicalize_subset(input, xpath,
+                                           with_comments: with_comments)
+    end
+    next
+  end
+  actual = Canon::Xml::C14n.canonicalize_subset(input, xpath,
+                                                with_comments: with_comments)
+  compare("xml_c14n_subset/#{name}", c.fetch("canonical"), actual)
+end
+
 corpus.fetch("yaml_canon").each do |name, c|
   input = c.fetch("input")
   if c.key?("error") || c["form"].is_a?(Hash)
