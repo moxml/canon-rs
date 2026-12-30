@@ -43,6 +43,10 @@ pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
 #[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;
 
+pub use xml::{
+    canonicalize_exclusive, canonicalize_exclusive_with, canonicalize_subset, ExclusiveC14nOptions,
+};
+
 /// The wasm bundle ships without the YAML engine (see the `wasm`
 /// feature): every YAML surface refuses explicitly instead of degrading.
 #[cfg(target_arch = "wasm32")]

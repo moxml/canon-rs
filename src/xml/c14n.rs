@@ -1,14 +1,56 @@
-//! Inclusive C14N 1.1 canonicalization on the leptris engine,
-//! matching Ruby Canon's XML canonical form: whitespace-only
-//! character data is dropped (noblanks), relative namespace URIs are
-//! refused, and the leptris C14N serializer (the same engine the Ruby
-//! canon gem rides) emits the canonical bytes.
+//! Inclusive and exclusive C14N canonicalization on the leptris
+//! engine, matching Ruby Canon's XML canonical forms: whitespace-only
+//! character data is dropped for inclusive C14N (noblanks), relative
+//! namespace URIs are refused, and the canonical bytes match the Ruby
+//! reference processors.
+//!
+//! * [`canonicalize`] — inclusive C14N 1.1 (`Canon::Xml::C14n.canonicalize`).
+//! * [`canonicalize_exclusive`] / [`canonicalize_exclusive_with`] —
+//!   W3C Exclusive XML Canonicalization (REC xml-exc-c14n) with the
+//!   InclusiveNamespaces PrefixList and the C14N subset selection
+//!   (Ruby `Canon::Xml::ExclusiveC14n.canonicalize`).
+//! * [`canonicalize_subset`] — C14N 1.1 node-set canonicalization
+//!   selected by an XPath expression (Ruby
+//!   `Canon::Xml::C14n.canonicalize_subset`).
 
 use leptris::{
-    c14n_canonicalize_with_comments, C14NVersion, Document, Element, NodeKind, ParseOptions,
+    c14n_canonicalize_ex, c14n_canonicalize_nodeset, c14n_canonicalize_with_comments, parse_flags,
+    C14NMode, C14NVersion, C14nNode, C14nNodeKind, Document, Element, Node, NodeKind, ParseOptions,
 };
 
 use crate::error::{Error, Result};
+
+use super::model::{build_model, ModelOptions, NodeId, NodeType, XmlModel};
+use super::render;
+use super::selection;
+
+/// Exclusive XML Canonicalization options (Ruby
+/// `Canon::Xml::ExclusiveC14n.canonicalize` keywords).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExclusiveC14nOptions {
+    /// XML only: include comment nodes in the canonical form. The
+    /// default (`false`) drops comments.
+    pub with_comments: bool,
+    /// InclusiveNamespaces PrefixList tokens: `#default` imports the
+    /// default namespace, bare prefixes name a prefix (a trailing `:`
+    /// is spelling, as in Ruby).
+    pub inclusive_ns_prefixes: Vec<String>,
+    /// Subset selection expression; `None` canonicalizes the whole
+    /// document (Ruby `xpath:`).
+    pub xpath: Option<String>,
+}
+
+impl ExclusiveC14nOptions {
+    /// Options with comments retained.
+    #[must_use]
+    pub const fn with_comments() -> Self {
+        ExclusiveC14nOptions {
+            with_comments: true,
+            inclusive_ns_prefixes: Vec::new(),
+            xpath: None,
+        }
+    }
+}
 
 /// Canonicalizes XML with C14N 1.1 (comments dropped unless
 /// `with_comments`).
@@ -26,10 +68,363 @@ pub fn canonicalize(xml: &str, with_comments: bool) -> Result<String> {
         .map_err(|error| Error::C14n(error.to_string()))
 }
 
+/// W3C Exclusive XML Canonicalization (REC xml-exc-c14n) of the whole
+/// document: no comments, no InclusiveNamespaces PrefixList.
+///
+/// # Errors
+///
+/// Returns parse errors, [`Error::XmlRelativeNamespaceUri`] for
+/// relative namespace declarations, and [`Error::C14n`] for
+/// canonicalization or predicate refusals.
+pub fn canonicalize_exclusive(xml: &str) -> Result<String> {
+    canonicalize_exclusive_with(xml, &ExclusiveC14nOptions::default())
+}
+
+/// W3C Exclusive XML Canonicalization (REC xml-exc-c14n), whole
+/// document or an XPath-selected node-set subset, mirroring Ruby
+/// `Canon::Xml::ExclusiveC14n.canonicalize`.
+///
+/// # Errors
+///
+/// Returns parse errors, [`Error::XmlRelativeNamespaceUri`] for
+/// relative namespace declarations, and [`Error::C14n`] for
+/// canonicalization or predicate refusals.
+pub fn canonicalize_exclusive_with(xml: &str, options: &ExclusiveC14nOptions) -> Result<String> {
+    match options.xpath.as_deref() {
+        None => canonicalize_exclusive_document(xml, options),
+        Some(xpath) => canonicalize_exclusive_subset(xml, xpath, options),
+    }
+}
+
+/// Canonical XML 1.1 node-set (subset) canonicalization selected by
+/// `xpath`, mirroring Ruby `Canon::Xml::C14n.canonicalize_subset`.
+///
+/// # Errors
+///
+/// Returns parse errors, [`Error::XmlRelativeNamespaceUri`] for
+/// relative namespace declarations, and [`Error::C14n`] for
+/// canonicalization refusals.
+pub fn canonicalize_subset(xml: &str, xpath: &str, with_comments: bool) -> Result<String> {
+    let doc = parse_c14n_document(xml, false)?;
+    validate_namespaces(&doc)?;
+    let built = build_model(
+        &doc,
+        &ModelOptions {
+            preserve_whitespace: false,
+        },
+    );
+    let mut model = built.model;
+    let matched = selection::evaluate_xpath(&model, xpath);
+    selection::mark(&mut model, &matched, true);
+    Ok(render::render_inclusive_subset(&model, with_comments))
+}
+
+fn canonicalize_exclusive_document(xml: &str, options: &ExclusiveC14nOptions) -> Result<String> {
+    let doc = parse_c14n_document(xml, true)?;
+    validate_namespaces(&doc)?;
+    // Ruby's ExclusiveC14n reference processor is the pure-Ruby
+    // pipeline over canon's data model, which lays document-level
+    // siblings under the root after the document element (root-first
+    // output with newline separators). When document-level processing
+    // instructions (always rendered) or comments (with_comments)
+    // participate, ride that model for byte parity; otherwise the
+    // whole-document canonical form is the engine's exclusive C14N.
+    if document_level_nodes_participate(&doc, options.with_comments)
+        || document_has_leading_whitespace_pi(&doc)
+    {
+        let built = build_model(
+            &doc,
+            &ModelOptions {
+                preserve_whitespace: true,
+            },
+        );
+        return Ok(render::render_exclusive_subset(
+            &built.model,
+            options.with_comments,
+            &options.inclusive_ns_prefixes,
+        ));
+    }
+    let prefixes = exclusive_engine_prefixes(&options.inclusive_ns_prefixes);
+    let prefix_refs: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+    c14n_canonicalize_ex(
+        &doc,
+        C14NVersion::V11,
+        C14NMode::Exclusive,
+        &prefix_refs,
+        options.with_comments,
+    )
+    .map_err(|error| Error::C14n(error.to_string()))
+}
+
+fn canonicalize_exclusive_subset(
+    xml: &str,
+    xpath: &str,
+    options: &ExclusiveC14nOptions,
+) -> Result<String> {
+    let doc = parse_c14n_document(xml, true)?;
+    validate_namespaces(&doc)?;
+    let built = build_model(
+        &doc,
+        &ModelOptions {
+            preserve_whitespace: true,
+        },
+    );
+    let mut model = built.model;
+    let namespaces = selection::wrapper_namespaces(xpath);
+    match selection::c14n_selection_idiom(xpath) {
+        Some(selection::C14nIdiom::AncestorOrSelf { prefix, local }) => {
+            let matched =
+                selection::select_ancestor_or_self(&model, prefix.as_deref(), &local, &namespaces);
+            selection::mark(&mut model, &matched, false);
+        }
+        Some(selection::C14nIdiom::Predicate(predicate)) => {
+            let refs = selection::select_predicate(&mut model, &predicate, &namespaces)?;
+            selection::mark_exact(&mut model, &refs);
+        }
+        None => {
+            let matched = selection::evaluate_xpath(&model, xpath);
+            selection::mark(&mut model, &matched, true);
+        }
+    }
+    // Node sets whose elements/axis nodes travel together (the suite's
+    // `ancestor-or-self::` subtree selections and whole-element XPath
+    // matches) are exactly the shape `c14n_canonicalize_nodeset`
+    // expresses: ride the engine with a filter over the marked node
+    // set. Selective axis node sets (namespace-only or attribute-only
+    // selections, partial namespace sets — REC xml-exc-c14n §3.1's
+    // constrained implementation) and document-level quirks render
+    // through canon's Ruby-parity C14N processor instead.
+    if engine_representable(&model) {
+        if let Ok(output) =
+            canonicalize_exclusive_engine(&doc, &model, &built.elements, &built.nodes, options)
+        {
+            return Ok(output);
+        }
+    }
+    Ok(render::render_exclusive_subset(
+        &model,
+        options.with_comments,
+        &options.inclusive_ns_prefixes,
+    ))
+}
+
+/// True when the marked node set is one the leptris node-set walker
+/// can render identically to Ruby's processor: element axis nodes
+/// travel with their element (all or none), no document-level node is
+/// selected, and every selected comment/PI has a selected ancestor
+/// element (only then does Ruby withhold its document-level newline
+/// separators).
+fn engine_representable(model: &XmlModel) -> bool {
+    for &child in &model.node(model.root).children {
+        if model.node(child).node_type != NodeType::Element && model.node(child).in_node_set {
+            return false;
+        }
+    }
+    for (id, node) in model.nodes.iter().enumerate() {
+        match node.node_type {
+            NodeType::Element => {
+                let axis_selected = node
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.in_node_set)
+                    || node
+                        .namespaces
+                        .iter()
+                        .any(|namespace| namespace.in_node_set);
+                if node.in_node_set {
+                    if node
+                        .attributes
+                        .iter()
+                        .any(|attribute| !attribute.in_node_set)
+                        || node
+                            .namespaces
+                            .iter()
+                            .any(|namespace| !namespace.in_node_set)
+                    {
+                        return false;
+                    }
+                } else if axis_selected {
+                    return false;
+                }
+            }
+            NodeType::Comment => {
+                if node.in_node_set && !has_in_node_set_element_ancestor(model, id) {
+                    return false;
+                }
+            }
+            NodeType::ProcessingInstruction if node.in_node_set => {
+                if !has_in_node_set_element_ancestor(model, id) {
+                    return false;
+                }
+                // Ruby's processor strips leading whitespace from PI
+                // data; the engine emits the data verbatim.
+                if pi_data_has_leading_whitespace(&node.value) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn has_in_node_set_element_ancestor(model: &XmlModel, id: NodeId) -> bool {
+    let mut parent = model.node(id).parent;
+    while let Some(current) = parent {
+        let node = model.node(current);
+        if node.node_type == NodeType::Element && node.in_node_set {
+            return true;
+        }
+        parent = node.parent;
+    }
+    false
+}
+
+fn find_element_id<'a, 'b>(
+    elements: &[(NodeId, Element<'a>)],
+    element: Option<Element<'b>>,
+) -> Option<NodeId> {
+    let element = element?;
+    elements
+        .iter()
+        .find(|(_, candidate)| *candidate == element)
+        .map(|(id, _)| *id)
+}
+
+fn find_node_id<'a, 'b>(nodes: &[(NodeId, Node<'a>)], node: Node<'b>) -> Option<NodeId> {
+    nodes
+        .iter()
+        .find(|(_, candidate)| *candidate == node)
+        .map(|(id, _)| *id)
+}
+
+fn canonicalize_exclusive_engine(
+    doc: &Document,
+    model: &XmlModel,
+    elements: &[(NodeId, Element<'_>)],
+    nodes: &[(NodeId, Node<'_>)],
+    options: &ExclusiveC14nOptions,
+) -> Result<String> {
+    let prefixes = exclusive_engine_prefixes(&options.inclusive_ns_prefixes);
+    let prefix_refs: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+    let mut current_element: Option<NodeId> = None;
+    let mut filter = |c14n_node: C14nNode<'_>| -> bool {
+        match c14n_node.kind() {
+            C14nNodeKind::Element => {
+                let id = find_element_id(elements, c14n_node.element());
+                current_element = id;
+                id.is_some_and(|id| model.node(id).in_node_set)
+            }
+            C14nNodeKind::Attribute => {
+                let Some(element_id) = current_element else {
+                    return false;
+                };
+                let Some(qname) = c14n_node.attribute_name() else {
+                    return false;
+                };
+                model
+                    .node(element_id)
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.in_node_set && attribute.qname() == qname)
+            }
+            C14nNodeKind::Namespace => {
+                let Some(element_id) = find_element_id(elements, c14n_node.element()) else {
+                    return false;
+                };
+                let prefix = c14n_node.namespace_prefix().unwrap_or("");
+                model
+                    .node(element_id)
+                    .namespaces
+                    .iter()
+                    .any(|namespace| namespace.in_node_set && namespace.prefix == prefix)
+            }
+            C14nNodeKind::Text | C14nNodeKind::Comment | C14nNodeKind::Pi => c14n_node
+                .node()
+                .and_then(|node| find_node_id(nodes, node))
+                .is_some_and(|id| model.node(id).in_node_set),
+        }
+    };
+    c14n_canonicalize_nodeset(
+        doc,
+        C14NVersion::V11,
+        C14NMode::Exclusive,
+        &prefix_refs,
+        options.with_comments,
+        Some(&mut filter),
+    )
+    .map_err(|error| Error::C14n(error.to_string()))
+}
+
+/// The InclusiveNamespaces PrefixList the engine receives: Ruby
+/// chomps one trailing `:` per token, treats `#default` specially, and
+/// compares every other token verbatim against namespace prefixes
+/// (which are NCNames). The engine splits entries as NMTOKENS lists and
+/// strips a trailing `:`, so tokens Ruby could never match (whitespace
+/// or internal colons) are dropped to keep the two listings aligned.
+fn exclusive_engine_prefixes(prefixes: &[String]) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in prefixes {
+        let token = raw.strip_suffix(':').unwrap_or(raw);
+        if token == "#default" {
+            if !tokens.iter().any(|existing| existing == "#default") {
+                tokens.push("#default".to_string());
+            }
+            continue;
+        }
+        if token.is_empty()
+            || token.contains(':')
+            || token.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+        {
+            continue;
+        }
+        if !tokens.iter().any(|existing| existing == token) {
+            tokens.push(token.to_string());
+        }
+    }
+    tokens
+}
+
+fn pi_data_has_leading_whitespace(data: &str) -> bool {
+    data.starts_with([' ', '\t', '\r', '\n'])
+}
+
+fn document_has_leading_whitespace_pi(doc: &Document) -> bool {
+    fn walk(node: Node<'_>) -> bool {
+        match node.kind() {
+            NodeKind::Pi => pi_data_has_leading_whitespace(node.text().unwrap_or("")),
+            NodeKind::Element => node.children().any(walk),
+            _ => false,
+        }
+    }
+    doc.children().any(walk)
+}
+
+fn document_level_nodes_participate(doc: &Document, with_comments: bool) -> bool {
+    for child in doc.children() {
+        match child.kind() {
+            NodeKind::Element => {}
+            NodeKind::Pi => return true,
+            NodeKind::Comment if with_comments => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Parses XML through the leptris engine, falling back to stripping a
 /// DOCTYPE declaration when the document does not parse with it.
 pub(crate) fn parse_document(xml: &str) -> Result<Document> {
-    let options = ParseOptions::default();
+    parse_c14n_document(xml, false)
+}
+
+/// Parses XML for C14N processing; `dtdattr` applies DTD ATTLIST
+/// default attribute values (Ruby's exclusive C14N parse policy).
+fn parse_c14n_document(xml: &str, dtdattr: bool) -> Result<Document> {
+    let options = ParseOptions {
+        flags: if dtdattr { parse_flags::DTDATTR } else { 0 },
+        ..ParseOptions::default()
+    };
     match Document::parse_with_options(xml.as_bytes(), &options) {
         Ok(doc) => Ok(doc),
         Err(error) => {

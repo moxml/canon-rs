@@ -60,9 +60,11 @@ for difference in result.normative_differences() {
 
 canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
 
-* **XML** — `leptris` crate: parsing (`leptris::Document`) and inclusive
+* **XML** — `leptris` crate: parsing (`leptris::Document`), inclusive
   C14N 1.1 canonicalization (`leptris::c14n_canonicalize_with_comments`,
-  the engine the Ruby gem's default C14N lane rides). The DOM comparator
+  the engine the Ruby gem's default C14N lane rides), exclusive C14N
+  (`leptris::c14n_canonicalize_ex`) and exclusive node-set selection
+  (`leptris::c14n_canonicalize_nodeset`). The DOM comparator
   reads the leptris document model (element/attribute namespace URIs,
   mixed children, document-level comments/PIs).
 * **YAML** — `yeptris` crate for parsing: the yeptris DOM supplies node
@@ -107,6 +109,64 @@ is distinct from RFC 8785 JCS, so for `Format::Json`,
 `canonical_digest(Format::Json, doc)` is the SHA-256 of the JCS form, while
 `ruby_canonical_digest(Format::Json, doc)` is the SHA-256 of Ruby's formatted
 form (the W5.3 digest stability pin). For XML and YAML both functions agree.
+
+### Exclusive C14N and subset canonicalization
+
+`canonicalize_exclusive` / `canonicalize_exclusive_with` implement W3C
+Exclusive XML Canonicalization (REC xml-exc-c14n), the Rust port of
+`Canon::Xml::ExclusiveC14n.canonicalize`:
+
+```rust
+use canon_rs::{canonicalize_exclusive, canonicalize_exclusive_with, ExclusiveC14nOptions};
+
+// Whole document: only visibly utilized namespaces render.
+assert_eq!(
+    canonicalize_exclusive(r#"<r xmlns:a="urn:a" xmlns:b="urn:b"><a:x/></r>"#)?,
+    r#"<r><a:x xmlns:a="urn:a"></a:x></r>"#
+);
+
+// InclusiveNamespaces PrefixList (`#default`, bare prefixes, trailing
+// `:` spelling) and node-set selection:
+let mut options = ExclusiveC14nOptions::default();
+options.inclusive_ns_prefixes = vec!["#default".to_string()];
+options.xpath = Some(
+    r#"<XPath xmlns:x="urn:x">(//. | //@* | //namespace::*)[ancestor-or-self::x:b]</XPath>"#
+        .to_string(),
+);
+let subset = canonicalize_exclusive_with(
+    r#"<root xmlns:x="urn:x" xmlns="urn:d"><x:b><x:c/></x:b></root>"#,
+    &options,
+)?;
+```
+
+`canonicalize_subset(xml, xpath, with_comments)` implements C14N 1.1
+node-set canonicalization (`Canon::Xml::C14n.canonicalize_subset`): the
+XPath path selector (`//b`, `/root/b`, `//item[1]`, `//item[@a='v']`,
+`/*`, unions `|`, `.` / `..` / `@attr` steps), the `NodeSetMarker`
+marking law (matched nodes and descendants; the root always rides;
+an unmatched selection canonicalizes the whole document), simple
+inheritable `xml:lang` / `xml:space` attributes, and `xml:base` fixup.
+
+The selection idiom `(//. | //@* | //namespace::*)[predicate]` accepts
+`ancestor-or-self::` name tests and the closed predicate grammar of the
+W3C Exc-C14N suite (`and`/`or`/`not()`, `self::`/`parent::`/
+`ancestor-or-self::`/`namespace::`/`child::` axes, `name()`,
+`namespace-uri()`, `string()`, `count()`, `string-length()`,
+`position()`, `mod`, unions and comparisons). Refusals match Ruby:
+relative namespace URIs raise `Error::XmlRelativeNamespaceUri`;
+predicate parse errors and unsupported functions raise `Error::C14n`.
+
+Whole-document exclusive C14N runs on the leptris engine
+(`c14n_canonicalize_ex`), and subtree-shaped node sets (element axis
+nodes traveling with their element) run on `c14n_canonicalize_nodeset`
+with a filter over the marked node set. Selective node sets the
+engine's constrained node-set implementation does not express
+(namespace-only or attribute-only selections, partial namespace sets —
+REC xml-exc-c14n §3.1), the inclusive subset lane (the engine has no
+inclusive node-set form), and Ruby's document-level sibling ordering
+render through canon-rs's Ruby-parity C14N processor; every row is
+pinned byte-for-byte against the Ruby gem in `xml_excl_c14n` and
+`xml_c14n_subset` sections of `tests/fixtures/conformance.json`.
 
 ### Comparison profiles
 
@@ -303,6 +363,8 @@ node scripts/wasm-smoke.mjs     # every corpus row through the bundle
 Exports: `version`, `canonical_form(format, content, with_comments)`,
 `canonical_bytes`, `canonical_digest`, `ruby_canonical_form`,
 `ruby_canonical_digest`, `jcs_canonicalize`,
+`xml_excl_c14n(xml, with_comments, inclusive_ns_prefixes, xpath)`,
+`xml_c14n_subset(xml, xpath, with_comments)`,
 `equivalent(format, first, second, profile)` and
 `diff(format, first, second, profile)` — the last returns the
 `ComparisonResult` as JSON text (`format`, `profile`,

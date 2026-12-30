@@ -23,6 +23,8 @@ import {
   patch_apply,
   merge_patch,
   merge_generate,
+  xml_excl_c14n,
+  xml_c14n_subset,
 } from "../pkg/canon_rs.js";
 
 const pkgDir = new URL("../pkg/", import.meta.url);
@@ -63,6 +65,32 @@ for (const [name, c] of Object.entries(corpus.xml_c14n)) {
   }
   check(label, canonical_form("xml", c.input, c.with_comments ?? false), c.canonical);
   if (c.digest) check(`${label} digest`, canonical_digest("xml", c.input), c.digest);
+}
+
+for (const [name, c] of Object.entries(corpus.xml_excl_c14n ?? {})) {
+  const label = `xml_excl_c14n/${name}`;
+  const run = () =>
+    xml_excl_c14n(
+      c.input,
+      c.with_comments ?? false,
+      c.inclusive_ns_prefixes ?? [],
+      c.xpath ?? undefined,
+    );
+  if (c.error || typeof c.canonical === "object") {
+    checkThrows(label, run);
+    continue;
+  }
+  check(label, run(), c.canonical);
+}
+
+for (const [name, c] of Object.entries(corpus.xml_c14n_subset ?? {})) {
+  const label = `xml_c14n_subset/${name}`;
+  const run = () => xml_c14n_subset(c.input, c.xpath, c.with_comments ?? false);
+  if (c.error || typeof c.canonical === "object") {
+    checkThrows(label, run);
+    continue;
+  }
+  check(label, run(), c.canonical);
 }
 
 for (const [format, c] of Object.entries(corpus.digest_stability)) {
