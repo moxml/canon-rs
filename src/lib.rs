@@ -22,6 +22,7 @@ mod error;
 mod format;
 mod html;
 mod json;
+pub mod merge;
 pub mod patch;
 mod util;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
@@ -39,6 +40,7 @@ pub use compare::{
 pub use error::{Error, Result};
 pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
+pub use merge::{merge, Conflict, ConflictReason, MergeResult};
 pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
 #[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;

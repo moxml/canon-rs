@@ -41,6 +41,9 @@ pub enum Error {
     UnsupportedFormat(String),
     /// A format without a patch layer was requested.
     UnsupportedPatchFormat(Format),
+    /// A format without a structural merge was requested (moxml/canon#442:
+    /// JSON and YAML are implemented; XML and HTML are follow-ups).
+    UnsupportedMergeFormat(Format),
     /// A patch operation failed (Ruby `Canon::PatchError`): a pointer
     /// that does not resolve, an index out of range, a failed `test`
     /// operation, a malformed operation, or an XML patch selector that
@@ -105,6 +108,9 @@ impl fmt::Display for Error {
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
             Error::UnsupportedPatchFormat(format) => {
                 write!(f, "Unsupported patch format: {format}")
+            }
+            Error::UnsupportedMergeFormat(format) => {
+                write!(f, "Unsupported merge format: {format}")
             }
             Error::PatchError { message, .. } => f.write_str(message),
             Error::PatchUnrepresentable(message) => f.write_str(message),
