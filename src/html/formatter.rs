@@ -71,7 +71,10 @@ pub fn canonical_form(input: &str, format: Format) -> Result<String> {
     sort_attributes(&doc)?;
     normalize_whitespace(&doc)?;
     let serialized = if xhtml {
-        leptris::serialize_with_options(&doc, 2, true, false)
+        // Declaration presence follows the input: the engine emits
+        // `<?xml ...?>` only for a document whose parse carried one
+        // (`doc->had_declaration`), matching Ruby's `to_xml`.
+        leptris::serialize_with_options(&doc, 2, false, false)
             .map_err(|error| Error::HtmlParse(error.to_string()))?
     } else {
         doc.serialize()
@@ -105,8 +108,27 @@ pub(crate) fn parse_html_document(input: &str) -> Result<Document> {
 }
 
 fn parse_xhtml_document(input: &str) -> Result<Document> {
-    Document::parse_with_options(input.as_bytes(), &ParseOptions::default())
+    // Ruby `HtmlFormatter.parse` trims a leading whitespace/BOM run
+    // ahead of the XML declaration for the XHTML lane: generated XHTML
+    // (isodoc/Word output) carries it, and libxml2's recovering parse
+    // tolerates it while the strict engine parse requires the
+    // declaration at byte 0.
+    let trimmed = trim_leading_before_xml_declaration(input);
+    Document::parse_with_options(trimmed.as_bytes(), &ParseOptions::default())
         .map_err(|error| Error::HtmlParse(error.to_string()))
+}
+
+/// Ruby `HtmlFormatter.trim_leading_before_xml_declaration`: a leading
+/// BOM/space/tab/CR/LF run is trimmed only when an XML declaration
+/// follows it (`<?xml` then one of space/tab/CR/LF/`?`).
+fn trim_leading_before_xml_declaration(input: &str) -> &str {
+    let trimmed = input.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
+    match trimmed.strip_prefix("<?xml") {
+        Some(rest) if matches!(rest.chars().next(), Some(' ' | '\t' | '\r' | '\n' | '?')) => {
+            trimmed
+        }
+        _ => input,
+    }
 }
 
 fn sort_attributes(doc: &Document) -> Result<()> {
@@ -135,26 +157,51 @@ fn sort_element_attributes(element: &LeptrisElement<'_>) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
-    let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    // Ruby `Canon::Xml::AttributeSorter` sorts by `Attribute#name`,
+    // which the Moxml wrapper exposes as the LOCAL name (the part
+    // after the prefix) — `href` sorts before `epub:type`, since
+    // `href` < `type`. Already-sorted elements are left untouched so
+    // qualified names survive verbatim.
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|row| attribute_local_name(&row.name))
+        .collect();
     if names.windows(2).all(|pair| pair[0] <= pair[1]) {
         return Ok(());
     }
     let mut sorted: Vec<(String, String)> = rows
         .iter()
-        .map(|row| (row.name.clone(), row.value.clone()))
+        .map(|row| {
+            (
+                attribute_local_name(&row.name).to_string(),
+                row.value.clone(),
+            )
+        })
         .collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
-    for name in &names {
+    for row in &rows {
         element
-            .remove_attribute(name)
+            .remove_attribute(&row.name)
             .map_err(|error| Error::HtmlParse(error.to_string()))?;
     }
+    // Re-attach by local name, matching Ruby's
+    // `element[attr.name] = attr.value` re-add (a bare-name assignment
+    // targets the no-namespace attribute).
     for (name, value) in &sorted {
         element
             .set_attribute(name, value)
             .map_err(|error| Error::HtmlParse(error.to_string()))?;
     }
     Ok(())
+}
+
+/// Local part of an attribute name (`epub:type` → `type`): the name
+/// Ruby's Moxml wrapper exposes as `Attribute#name`.
+fn attribute_local_name(name: &str) -> &str {
+    match name.split_once(':') {
+        Some((_, local)) => local,
+        None => name,
+    }
 }
 
 fn normalize_whitespace(doc: &Document) -> Result<()> {

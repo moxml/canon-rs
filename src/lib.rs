@@ -4,9 +4,11 @@
 //!
 //! # Canonical forms
 //!
-//! * [`Format::Xml`] — Inclusive Canonical XML 1.1 (C14N) with
-//!   whitespace-only character data dropped (Ruby Canon's `noblanks`
-//!   parse policy), matching `Canon.digest_xml` byte-for-byte.
+//! * [`Format::Xml`] — Inclusive Canonical XML 1.1 (C14N) with the
+//!   engine's libxml2 `areBlanks` blank-run classification (a
+//!   whitespace-only run is dropped only as indentation between
+//!   elements; it survives after character data or as an element's
+//!   only child), matching `Canon.digest_xml` byte-for-byte.
 //! * [`Format::Json`] — RFC 8785 JSON Canonicalization Scheme (JCS),
 //!   matching `Canon::Json::JCS`.
 //! * [`Format::Yaml`] — deterministic key-sorted YAML matching
