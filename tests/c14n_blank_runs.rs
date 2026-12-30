@@ -106,8 +106,9 @@ fn kept_carriage_return_serializes_as_character_reference() {
 
 #[test]
 fn xml_space_is_not_consulted() {
-    // libxml2 areBlanks and the engine's DROP_WS_TEXT neither read
-    // xml:space: indentation around element children still drops.
+    // Ruby canon's prune_ignorable_blanks (like libxml2 areBlanks)
+    // does not read xml:space: indentation around element children
+    // still drops.
     assert_eq!(
         canonical_form(Format::Xml, "<r xml:space=\"preserve\">\n  <a/>\n</r>").unwrap(),
         "<r xml:space=\"preserve\"><a></a></r>"
