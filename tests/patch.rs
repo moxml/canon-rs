@@ -763,7 +763,7 @@ fn xml_round_trip_holds_across_corpus_inputs() {
             continue;
         }
         // C14N (the apply result's canonical form) drops ignorable
-        // blank runs under the engine's areBlanks classification
+        // blank runs under the per-element areBlanks classification
         // (indentation between elements); an input whose raw tree is
         // not equivalent to its canonical form (whitespace-only
         // leaves, blanks in mixed content, CDATA-adjacent blanks)

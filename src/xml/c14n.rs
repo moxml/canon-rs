@@ -1,11 +1,11 @@
 //! Inclusive and exclusive C14N canonicalization on the leptris
 //! engine, matching Ruby Canon's XML canonical forms: the inclusive
-//! lanes drop whitespace-only character runs under the engine's
-//! libxml2 `areBlanks` per-element classification (`DROP_WS_TEXT` —
-//! a blank run is indentation between elements, and survives after
-//! character data or as an element's only child), relative namespace
-//! URIs are refused, and the canonical bytes match the Ruby reference
-//! processors.
+//! lanes drop whitespace-only character runs under canon's own
+//! per-element classification (Ruby `WhitespacePolicy.prune_ignorable_blanks`
+//! — a blank run is indentation between elements, and survives after
+//! character data or as an element's only child; `xml:space` is not
+//! consulted), relative namespace URIs are refused, and the canonical
+//! bytes match the Ruby reference processors.
 //!
 //! * [`canonicalize`] — inclusive C14N 1.1 (`Canon::Xml::C14n.canonicalize`).
 //! * [`canonicalize_exclusive`] / [`canonicalize_exclusive_with`] —
@@ -64,7 +64,7 @@ impl ExclusiveC14nOptions {
 /// relative namespace declarations, and [`Error::C14n`] for
 /// canonicalization refusals.
 pub fn canonicalize(xml: &str, with_comments: bool) -> Result<String> {
-    let doc = parse_c14n_document(xml, C14N_BLANK_FLAGS)?;
+    let doc = parse_c14n_data_model(xml)?;
     validate_namespaces(&doc)?;
     c14n_canonicalize_with_comments(&doc, C14NVersion::V11, with_comments)
         .map_err(|error| Error::C14n(error.to_string()))
@@ -107,12 +107,12 @@ pub fn canonicalize_exclusive_with(xml: &str, options: &ExclusiveC14nOptions) ->
 /// relative namespace declarations, and [`Error::C14n`] for
 /// canonicalization refusals.
 pub fn canonicalize_subset(xml: &str, xpath: &str, with_comments: bool) -> Result<String> {
-    let doc = parse_c14n_document(xml, C14N_BLANK_FLAGS)?;
+    let doc = parse_c14n_data_model(xml)?;
     validate_namespaces(&doc)?;
-    // The parse already dropped the ignorable blank runs (the same
-    // per-element classification the Ruby reference model applies via
-    // WhitespacePolicy.prune_ignorable_blanks); the survivors are
-    // content the model must keep.
+    // The data-model parse already dropped the ignorable blank runs
+    // (the same per-element classification Ruby's reference model
+    // applies via WhitespacePolicy.prune_ignorable_blanks); the
+    // survivors are content the model must keep.
     let built = build_model(
         &doc,
         &ModelOptions {
@@ -418,19 +418,77 @@ fn document_level_nodes_participate(doc: &Document, with_comments: bool) -> bool
     false
 }
 
-/// Parse flags for the inclusive C14N lanes (whole document and
-/// node-set subset): the engine's libxml2 `XML_PARSE_NOBLANKS`
-/// `areBlanks` blank-run classification, which Ruby Canon applies as
-/// `WhitespacePolicy.prune_ignorable_blanks` and `noblanks: true`.
+/// Parses XML for the inclusive C14N lanes and applies canon's
+/// per-element blank-run classification (mirroring Ruby canon 0.3.148's
+/// `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks`): the parse
+/// keeps every text node (no engine parse flag), and one tree pass
+/// drops the blank runs that are formatting between elements.
 ///
-/// A whitespace-only text run is dropped only as indentation between
-/// elements. It survives when an earlier sibling is a text node
-/// (mixed-content state) or when it is the element's only child (a
-/// whitespace-only leaf such as `<spec>\n</spec>`). A CDATA section
-/// is literal content, never a blank-run candidate, and does not enter
-/// the mixed-content state. `xml:space` is not consulted — the
-/// engine's rule neither.
-const C14N_BLANK_FLAGS: u32 = parse_flags::DROP_WS_TEXT;
+/// The classification is owned here rather than delegated to the
+/// engine's `DROP_WS_TEXT` flag: engine main makes `DROP_WS_TEXT`
+/// honor `xml:space="preserve"` (leptris/leptris#2591), which Ruby
+/// canon 0.3.148 does not do, so the canonical bytes must not depend
+/// on the engine version.
+fn parse_c14n_data_model(xml: &str) -> Result<Document> {
+    let doc = parse_c14n_document(xml, 0)?;
+    prune_ignorable_blanks(&doc)?;
+    Ok(doc)
+}
+
+/// Ruby `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks`: drop
+/// the whitespace-only non-CDATA text nodes that are indentation
+/// between elements.
+///
+/// A blank text node survives when an earlier sibling is a non-CDATA
+/// text node (the mixed-content state — once character data has
+/// attached to the element, later blank runs are content), or when the
+/// node is the element's only child (a whitespace-only leaf such as
+/// `<spec>\n</spec>`). A CDATA section is literal content, never a
+/// blank-run candidate, and does not enter the mixed-content state.
+/// `xml:space` is not consulted. Document-level children are not
+/// pruned (the data model carries no root text children).
+fn prune_ignorable_blanks(doc: &Document) -> Result<()> {
+    if let Some(root) = doc.root() {
+        prune_element_blanks(&root)?;
+    }
+    Ok(())
+}
+
+fn prune_element_blanks(element: &Element<'_>) -> Result<()> {
+    let children: Vec<Node<'_>> = element.child_nodes().collect();
+    if children.is_empty() {
+        return Ok(());
+    }
+    let mut seen_text = false;
+    let only_child = children.len() == 1;
+    for child in children {
+        match child.kind() {
+            NodeKind::Text => {
+                let content = child.text().unwrap_or_default();
+                // Ruby WhitespacePolicy::SAX_DROPPED: /[ \t\r\n]*/.
+                let blank = content
+                    .chars()
+                    .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+                if blank && !(seen_text || only_child) {
+                    child
+                        .remove()
+                        .map_err(|error| Error::C14n(error.to_string()))?;
+                    continue;
+                }
+                seen_text = true;
+            }
+            NodeKind::Element => {
+                if let Some(child_element) = child.element() {
+                    prune_element_blanks(&child_element)?;
+                }
+            }
+            // CDATA is literal content (kept, and not mixed-content
+            // state); comments and PIs are kept and neither set state.
+            _ => {}
+        }
+    }
+    Ok(())
+}
 
 /// Parses XML through the leptris engine, falling back to stripping a
 /// DOCTYPE declaration when the document does not parse with it.
@@ -439,9 +497,9 @@ pub(crate) fn parse_document(xml: &str) -> Result<Document> {
 }
 
 /// Parses XML for C14N processing with the given engine parse flags
-/// and the DOCTYPE-stripping fallback: `C14N_BLANK_FLAGS` for the
-/// inclusive lanes, `DTDATTR` for the exclusive lanes (Ruby's
-/// exclusive C14N parse policy), and none for comparison parsing.
+/// and the DOCTYPE-stripping fallback: no flags for the inclusive
+/// lanes and comparison parsing, `DTDATTR` for the exclusive lanes
+/// (Ruby's exclusive C14N parse policy).
 fn parse_c14n_document(xml: &str, flags: u32) -> Result<Document> {
     let options = ParseOptions {
         flags,
