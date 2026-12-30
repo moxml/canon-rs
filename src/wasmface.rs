@@ -244,3 +244,56 @@ pub fn merge_generate(format: &str, from: &str, to: &str) -> Result<String, JsEr
         .and_then(|value| value.to_json())
         .map_err(js_err)
 }
+
+fn patch_value_json(value: &crate::PatchValue) -> serde_json::Value {
+    use crate::PatchValue;
+    use serde_json::Value;
+    match value {
+        PatchValue::Null => Value::Null,
+        PatchValue::Bool(flag) => Value::Bool(*flag),
+        PatchValue::Int(number) => serde_json::Number::from_i128(*number)
+            .map(Value::Number)
+            .unwrap_or_else(|| Value::String(number.to_string())),
+        PatchValue::Float(number) => serde_json::Number::from_f64(*number)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        PatchValue::String(text) | PatchValue::Date(text) | PatchValue::Symbol(text) => {
+            Value::String(text.clone())
+        }
+        PatchValue::Sequence(items) => Value::Array(items.iter().map(patch_value_json).collect()),
+        PatchValue::Mapping(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, item)| (key.key_token(), patch_value_json(item)))
+                .collect(),
+        ),
+    }
+}
+
+/// Structurally merge `base`, `ours` and `theirs` in `format` (JSON or
+/// YAML; YAML is refused in the wasm bundle) and return the result as
+/// JSON text: `merged`, `clean`, and `conflicts` (each `path`,
+/// `reason`, `base`, `ours`, `theirs`; absent values are `null`).
+#[wasm_bindgen]
+pub fn merge(format: &str, base: &str, ours: &str, theirs: &str) -> Result<String, JsError> {
+    let result = crate::merge::merge(format_from(format)?, base, ours, theirs).map_err(js_err)?;
+    let conflicts: Vec<serde_json::Value> = result
+        .conflicts
+        .iter()
+        .map(|conflict| {
+            serde_json::json!({
+                "path": conflict.path.as_str(),
+                "reason": conflict.reason.as_str(),
+                "base": conflict.base.as_ref().map_or(serde_json::Value::Null, patch_value_json),
+                "ours": conflict.ours.as_ref().map_or(serde_json::Value::Null, patch_value_json),
+                "theirs": conflict.theirs.as_ref().map_or(serde_json::Value::Null, patch_value_json),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "merged": result.merged.as_str(),
+        "clean": result.clean,
+        "conflicts": conflicts,
+    })
+    .to_string())
+}

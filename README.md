@@ -288,6 +288,87 @@ and the RFC 5261 errors name the selector that matched nothing or more
 than one node, an undefined namespace prefix, a node-type mismatch, or an
 attempt to remove the document root.
 
+### Structural three-way merge
+
+`canon_rs::merge` (re-exported as the function `canon_rs::merge(...)`)
+combines two divergent edits of a common base at the data-model level
+(moxml/canon#442). JSON and YAML are merged over the canonical data model
+— RFC 6901 JSON Pointers and canon's canonical equality per format — so
+reformatting, key reordering and other canonical-equivalent differences
+are never conflicts.
+
+```rust
+use canon_rs::merge::{self, ConflictReason};
+use canon_rs::Format;
+
+let result = merge::merge(
+    Format::Json,
+    r#"{"a":1,"b":{"c":2,"d":3}}"#,
+    r#"{"a":1,"b":{"c":9,"d":3}}"#,
+    r#"{"a":1,"b":{"c":2,"d":4}}"#,
+)?;
+assert!(result.clean);
+assert_eq!(result.merged, r#"{"a":1,"b":{"c":9,"d":4}}"#);
+
+let result = merge::merge(Format::Json, r#"{"a":1}"#, r#"{"a":2}"#, r#"{"a":3}"#)?;
+assert!(!result.clean);
+assert_eq!(result.conflicts[0].path, "/a");
+assert_eq!(result.conflicts[0].reason, ConflictReason::Value);
+assert_eq!(result.merged, r#"{"a":2}"#);
+```
+
+`merge(format, base, ours, theirs)` returns
+`MergeResult { merged, conflicts, clean }`. `merged` is always in the
+format's canonical form (`canonical_form`: RFC 8785 JCS for JSON,
+canonical key-sorted YAML for YAML).
+
+Per RFC 6901 pointer, values compare by the format's canonical equality:
+
+* **Identical edits merge once** — ours and theirs agree, including
+  identical additions and deletions.
+* **One-sided changes apply** — a side that changed a value wins; a
+  deletion on one side is accepted when the other side left the value at
+  base.
+* **Mappings recurse key by key** — non-overlapping key edits compose.
+* **Arrays** align by longest common subsequence between base and each
+  side and express each side's edits as hunks over base positions.
+  Non-overlapping hunks compose (insertions at different positions,
+  deletions of distinct elements, edits of different elements).
+  Overlapping hunks that produce the same result merge cleanly. An
+  overlapping region whose base, ours and theirs results all have the
+  same length recurses element-wise, so two sides editing different
+  fields of the same record merge cleanly. Inserting strictly inside a
+  range the other side replaced, deleting an element the other side
+  modified, or inserting different values at the same position conflict.
+  Past `ARRAY_MERGE_CELL_BUDGET` (4,000,000 base × side cells) the array
+  is treated as one whole-array region: a single-sided whole-array change
+  applies, differing whole-array changes conflict.
+* **Conflicts** are typed `Conflict { path, base, ours, theirs, reason }`:
+  `base`/`ours`/`theirs` are `Option<PatchValue>` (`None` for an absent
+  key or deletion) and `reason` is a `ConflictReason` — `Value` (both
+  sides changed the pointer differently), `AddAdd` (both added the same
+  key with different values), `ModifyDelete` (one side modified, the
+  other deleted), or `SequenceOverlap` (overlapping sequence edits; the
+  values are the conflicting base/ours/theirs slices).
+
+Conflict resolution policy: a conflicted merge still emits a
+deterministic best-effort document — **ours wins at every conflict** (the
+`ours` value, including an `ours` deletion, is kept) and every
+non-conflicting `theirs` change is applied. Conflicts are ordered by
+ascending RFC 6901 pointer. Detection is symmetric: swapping `ours` and
+`theirs` yields the same conflict paths and reasons with the values
+swapped (and, when clean, the same merged bytes). Conflicts inside a
+sequence element carry the aligned element's position in the base
+sequence as their index token; sequence-region conflicts address the
+sequence itself.
+
+Refusals: XML and HTML return `Error::UnsupportedMergeFormat` (an XML
+element/selector merge over the RFC 5261 patch model is a follow-up for
+moxml/canon#442); YAML mappings whose keys share a pointer spelling
+return `Error::PatchUnrepresentable` as in the patch layer. Keyed array
+alignment (identity-key matching) and conflict-marker output are
+follow-ups.
+
 ## Matched YAML subset
 
 Parsing follows Psych/YAML 1.1 plain-scalar resolution for the supported data
@@ -348,6 +429,11 @@ model:
   drops comments that follow ignored `html`/`body` start tags
   (moxml#389); trailing document-level comments can therefore differ
   from the Ruby gem's fragment quirk.
+* Structural three-way merge covers JSON and YAML. XML (element/selector
+  merge on the RFC 5261 patch model) and HTML are follow-ups
+  (moxml/canon#442) and currently return
+  `Error::UnsupportedMergeFormat`. Arrays align by LCS/position; keyed
+  array alignment by identity key is a follow-up.
 
 ### Wasm bundle
 
@@ -373,6 +459,11 @@ Exports: `version`, `canonical_form(format, content, with_comments)`,
 The patch surface is exposed as `patch_generate(format, from, to)`,
 `patch_apply(format, document, patch)`, `merge_patch(format, target,
 patch)` and `merge_generate(format, from, to)`.
+The structural merge surface is exposed as
+`merge(format, base, ours, theirs)` — JSON only in the bundle (YAML is
+refused like every YAML surface); it returns JSON text with `merged`,
+`clean`, and `conflicts` (each `path`, `reason`, `base`, `ours`,
+`theirs`, with absent values as `null`).
 Refusals surface as JS errors carrying the typed error's message; the
 bundle ships without YAML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
@@ -421,4 +512,7 @@ files and a `conformance.json` corpus generated from the Ruby gem covering XML
 C14N vectors, JSON JCS vectors and refusals, YAML canonical forms, digest
 stability pins, equivalence outcomes across profiles, structured diff
 outcomes, and the RFC 6902/7396/5261 patch corpus (`patch_generate`,
-`patch_apply`, `merge_apply`, `merge_generate`).
+`patch_apply`, `merge_apply`, `merge_generate`). Structural-merge
+semantics, conflict shapes and seeded properties (commutativity of clean
+merges, conflict symmetry, non-overlapping composition, formatting-only
+non-conflicts) live in `tests/merge.rs`.

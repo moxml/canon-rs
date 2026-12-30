@@ -51,7 +51,7 @@ const ARRAY_DIFF_CELL_BUDGET: usize = 4_000_000;
 /// The tree formats (JSON and YAML) whose data model is the patch
 /// layer's object/array/scalar tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TreeFormat {
+pub(crate) enum TreeFormat {
     Json,
     Yaml,
 }
@@ -425,7 +425,7 @@ fn unrepresentable(message: impl Into<String>) -> Error {
 
 // -- format dispatch -------------------------------------------------------
 
-fn tree_format(format: Format) -> Result<TreeFormat> {
+pub(crate) fn tree_format(format: Format) -> Result<TreeFormat> {
     match format {
         Format::Json => Ok(TreeFormat::Json),
         Format::Yaml => Ok(TreeFormat::Yaml),
@@ -434,7 +434,7 @@ fn tree_format(format: Format) -> Result<TreeFormat> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
+pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
     match fmt {
         TreeFormat::Json => Ok(PatchValue::from_json(&crate::json::parse(document)?)),
         TreeFormat::Yaml => Ok(PatchValue::from_yaml(&crate::yaml::parse(document)?)),
@@ -442,7 +442,7 @@ fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
+pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
     match fmt {
         TreeFormat::Json => Ok(PatchValue::from_json(&crate::json::parse(document)?)),
         TreeFormat::Yaml => Err(crate::yaml_unavailable_in_wasm()),
@@ -456,7 +456,7 @@ fn render(data: &PatchValue, fmt: TreeFormat) -> Result<String> {
     }
 }
 
-fn canonical_key(value: &PatchValue, fmt: TreeFormat) -> Result<String> {
+pub(crate) fn canonical_key(value: &PatchValue, fmt: TreeFormat) -> Result<String> {
     match fmt {
         TreeFormat::Json => value.canonical_key_json(),
         TreeFormat::Yaml => value.canonical_key_yaml(),
@@ -955,7 +955,7 @@ fn resolve_parent_ref<'a>(
 
 // -- RFC 6901 pointers -----------------------------------------------------
 
-fn pointer_encode(tokens: &[String]) -> String {
+pub(crate) fn pointer_encode(tokens: &[String]) -> String {
     if tokens.is_empty() {
         return String::new();
     }
@@ -1053,7 +1053,7 @@ fn mapping_key_index(
     None
 }
 
-fn ensure_addressable(
+pub(crate) fn ensure_addressable(
     entries: &[(PatchValue, PatchValue)],
     tokens: &[String],
     fmt: TreeFormat,

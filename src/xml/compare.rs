@@ -414,7 +414,7 @@ fn visible_children<'a>(element: &'a XmlElement, options: &XmlMatchOptions) -> V
         .children
         .iter()
         .filter(|child| match child {
-            XmlNode::Text(text) => !(is_whitespace_only_for_exclusion(text) && !preserve),
+            XmlNode::Text(text) => !is_whitespace_only_for_exclusion(text) || preserve,
             XmlNode::Comment(_) => options.comments == CommentsBehavior::Strict,
             XmlNode::Element(_) | XmlNode::ProcessingInstruction { .. } => true,
         })
