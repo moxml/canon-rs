@@ -94,7 +94,7 @@
     },
     "fixture-isodoc-cleanup-spec-1": {
       "input": "    <?xml version=\"1.0\"?>\n<html>\n<body>\n  <div class=\"Admonition\">\n\n    <p>Warning&#x2014;Text</p>\n  </div>\n</body>\n</html>\n",
-      "form": "<!--?xml version=\"1.0\"?--><html><head></head><body> <div class=\"Admonition\"> <p>Warning—Text</p> </div>   </body></html>"
+      "form": "<!--?xml version=\"1.0\"?--><html><head></head><body> <div class=\"Admonition\"> <p>Warning—Text</p> </div> </body></html>"
     },
     "fixture-isodoc-cleanup-spec-2": {
       "input": "        <?xml version=\"1.0\"?>\n<html xmlns:epub=\"http://www.idpf.org/2007/ops\">\n  <head>\n    <title>test</title>\n    <body lang=\"EN-US\" link=\"blue\" vlink=\"#954F72\">\n      <div class=\"WordSection1\">\n        <p>&#xA0;</p>\n      </div>\n      <br clear=\"all\" class=\"section\"/>\n      <div class=\"WordSection2\">\n        <p>&#xA0;</p>\n      </div>\n      <br clear=\"all\" class=\"section\"/>\n      <div class=\"WordSection3\">\n        <p class=\"zzSTDTitle1\"/>\n        <div id=\"M\">\n          <h1>4.<span style=\"mso-tab-count:1\">&#xA0; </span>Clause 4</h1>\n          <div id=\"N\">\n    <h2>4.1. Introduction</h2>\n  </div>\n          <div id=\"O\">\n    <p><b>4.2. Clause 4.2 </b></p>\n  </div>\n  <div id=\"P\">\n\n    <p><span><b>4.3. Clause 4.3 </b></span>text</p>\n  </div>\n        </div>\n      </div>\n    </body>\n  </head>\n</html>\n",
@@ -143,6 +143,10 @@
     "xhtml-namespaced-attribute-local-sort": {
       "input": "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"urn:e\"><body><p><a href=\"#f\" epub:type=\"fn\">x</a></p></body></html>",
       "form": "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"urn:e\">\n  <body>\n    <p>\n      <a href=\"#f\" epub:type=\"fn\">x</a>\n    </p>\n  </body>\n</html>"
+    },
+    "adjacent-whitespace-text": {
+      "input": "<html><body><div>x</div>\n</body>\n</html>",
+      "form": "<html><head></head><body><div>x</div> </body></html>"
     }
   },
   "html_equivalence": {
