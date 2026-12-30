@@ -104,7 +104,64 @@ pub(crate) fn parse_html_document(input: &str) -> Result<Document> {
     // moxml parse_html, whose default became the HTML5 (WHATWG) parser
     // in moxml 0.6.59 — the document always carries the implied
     // <html><head/><body> shape (leptris crate: Document::parse_html).
-    Document::parse_html(input.as_bytes()).map_err(|error| Error::HtmlParse(error.to_string()))
+    let doc = Document::parse_html(input.as_bytes())
+        .map_err(|error| Error::HtmlParse(error.to_string()))?;
+    coalesce_text_nodes(&doc)?;
+    Ok(doc)
+}
+
+/// Mirrors moxml's `HtmlInput.coalesce_document` (moxml 0.6.90+):
+/// adjacent text nodes the engine emits are merged into the preceding
+/// one, per element (WHATWG DOM character insertion keeps one Text
+/// node). Text and CDATA both count as text nodes; document-level
+/// children are left untouched. Without this, adjacent whitespace
+/// runs reach the formatter as separate nodes and each normalizes to
+/// its own space (`</div>   </body>` instead of `</div> </body>`).
+fn coalesce_text_nodes(doc: &Document) -> Result<()> {
+    for child in doc.children() {
+        if child.kind() == NodeKind::Element {
+            if let Some(element) = child.element() {
+                coalesce_element_text(&element)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn coalesce_element_text(element: &LeptrisElement<'_>) -> Result<()> {
+    let children: Vec<Node<'_>> = element.child_nodes().collect();
+    let mut previous_text: Option<Node<'_>> = None;
+    for child in children {
+        match child.kind() {
+            NodeKind::Text | NodeKind::CData => {
+                if let Some(previous) = previous_text {
+                    let merged = format!(
+                        "{}{}",
+                        previous.text().unwrap_or_default(),
+                        child.text().unwrap_or_default()
+                    );
+                    previous
+                        .set_text_content(&merged)
+                        .map_err(|error| Error::HtmlParse(error.to_string()))?;
+                    child
+                        .remove()
+                        .map_err(|error| Error::HtmlParse(error.to_string()))?;
+                } else {
+                    previous_text = Some(child);
+                }
+            }
+            NodeKind::Element => {
+                previous_text = None;
+                if let Some(child_element) = child.element() {
+                    coalesce_element_text(&child_element)?;
+                }
+            }
+            _ => {
+                previous_text = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_xhtml_document(input: &str) -> Result<Document> {

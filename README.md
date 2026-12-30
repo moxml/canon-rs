@@ -87,7 +87,10 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
   documents whose HTML4 shape must be kept). The formatter mirrors
   `Canon::Formatters::HtmlFormatterBase` (attribute sort, whitespace
   normalization with pre/code/textarea/script/style preserved,
-  serialization, block-element spacing); XHTML input under `Format::Html`
+  serialization, block-element spacing); adjacent text nodes the engine
+  emits are coalesced after the parse, mirroring moxml 0.6.90's
+  `HtmlInput.coalesce_document` (WHATWG DOM character insertion keeps
+  one Text node per element); XHTML input under `Format::Html`
   takes the XML parse + XML serialization branch (the XML declaration is
   emitted only when the input carried one, and a leading whitespace/BOM
   run ahead of the declaration is trimmed for the strict parse; no such
