@@ -856,7 +856,7 @@ fn html_canonical_goldens_match_ruby_canon() {
             actual,
             "{name}: ruby_canonical_form agrees for HTML"
         );
-        if name != "xhtml" {
+        if !is_xhtml_input(input) {
             assert_eq!(
                 canonical_form(Format::Html4, input).unwrap(),
                 actual,
@@ -864,6 +864,21 @@ fn html_canonical_goldens_match_ruby_canon() {
             );
         }
     }
+}
+
+/// Ruby `Canon::Formatters::HtmlFormatter.xhtml?`: XHTML input is
+/// treated as XML; `Format::Html4` / `Format::Html5` always take the
+/// WHATWG HTML lane.
+fn is_xhtml_input(input: &str) -> bool {
+    if input.contains("XHTML") || input.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") {
+        return true;
+    }
+    input.match_indices("xmlns:").any(|(index, _)| {
+        input
+            .as_bytes()
+            .get(index + "xmlns:".len())
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    })
 }
 
 #[test]

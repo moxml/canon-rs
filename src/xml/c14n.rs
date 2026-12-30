@@ -1,8 +1,11 @@
 //! Inclusive and exclusive C14N canonicalization on the leptris
-//! engine, matching Ruby Canon's XML canonical forms: whitespace-only
-//! character data is dropped for inclusive C14N (noblanks), relative
-//! namespace URIs are refused, and the canonical bytes match the Ruby
-//! reference processors.
+//! engine, matching Ruby Canon's XML canonical forms: the inclusive
+//! lanes drop whitespace-only character runs under the engine's
+//! libxml2 `areBlanks` per-element classification (`DROP_WS_TEXT` —
+//! a blank run is indentation between elements, and survives after
+//! character data or as an element's only child), relative namespace
+//! URIs are refused, and the canonical bytes match the Ruby reference
+//! processors.
 //!
 //! * [`canonicalize`] — inclusive C14N 1.1 (`Canon::Xml::C14n.canonicalize`).
 //! * [`canonicalize_exclusive`] / [`canonicalize_exclusive_with`] —
@@ -61,8 +64,7 @@ impl ExclusiveC14nOptions {
 /// relative namespace declarations, and [`Error::C14n`] for
 /// canonicalization refusals.
 pub fn canonicalize(xml: &str, with_comments: bool) -> Result<String> {
-    let cleaned = strip_whitespace_only_text(xml);
-    let doc = parse_document(&cleaned)?;
+    let doc = parse_c14n_document(xml, C14N_BLANK_FLAGS)?;
     validate_namespaces(&doc)?;
     c14n_canonicalize_with_comments(&doc, C14NVersion::V11, with_comments)
         .map_err(|error| Error::C14n(error.to_string()))
@@ -105,12 +107,16 @@ pub fn canonicalize_exclusive_with(xml: &str, options: &ExclusiveC14nOptions) ->
 /// relative namespace declarations, and [`Error::C14n`] for
 /// canonicalization refusals.
 pub fn canonicalize_subset(xml: &str, xpath: &str, with_comments: bool) -> Result<String> {
-    let doc = parse_c14n_document(xml, false)?;
+    let doc = parse_c14n_document(xml, C14N_BLANK_FLAGS)?;
     validate_namespaces(&doc)?;
+    // The parse already dropped the ignorable blank runs (the same
+    // per-element classification the Ruby reference model applies via
+    // WhitespacePolicy.prune_ignorable_blanks); the survivors are
+    // content the model must keep.
     let built = build_model(
         &doc,
         &ModelOptions {
-            preserve_whitespace: false,
+            preserve_whitespace: true,
         },
     );
     let mut model = built.model;
@@ -120,7 +126,7 @@ pub fn canonicalize_subset(xml: &str, xpath: &str, with_comments: bool) -> Resul
 }
 
 fn canonicalize_exclusive_document(xml: &str, options: &ExclusiveC14nOptions) -> Result<String> {
-    let doc = parse_c14n_document(xml, true)?;
+    let doc = parse_c14n_document(xml, parse_flags::DTDATTR)?;
     validate_namespaces(&doc)?;
     // Ruby's ExclusiveC14n reference processor is the pure-Ruby
     // pipeline over canon's data model, which lays document-level
@@ -161,7 +167,7 @@ fn canonicalize_exclusive_subset(
     xpath: &str,
     options: &ExclusiveC14nOptions,
 ) -> Result<String> {
-    let doc = parse_c14n_document(xml, true)?;
+    let doc = parse_c14n_document(xml, parse_flags::DTDATTR)?;
     validate_namespaces(&doc)?;
     let built = build_model(
         &doc,
@@ -412,17 +418,33 @@ fn document_level_nodes_participate(doc: &Document, with_comments: bool) -> bool
     false
 }
 
+/// Parse flags for the inclusive C14N lanes (whole document and
+/// node-set subset): the engine's libxml2 `XML_PARSE_NOBLANKS`
+/// `areBlanks` blank-run classification, which Ruby Canon applies as
+/// `WhitespacePolicy.prune_ignorable_blanks` and `noblanks: true`.
+///
+/// A whitespace-only text run is dropped only as indentation between
+/// elements. It survives when an earlier sibling is a text node
+/// (mixed-content state) or when it is the element's only child (a
+/// whitespace-only leaf such as `<spec>\n</spec>`). A CDATA section
+/// is literal content, never a blank-run candidate, and does not enter
+/// the mixed-content state. `xml:space` is not consulted — the
+/// engine's rule neither.
+const C14N_BLANK_FLAGS: u32 = parse_flags::DROP_WS_TEXT;
+
 /// Parses XML through the leptris engine, falling back to stripping a
 /// DOCTYPE declaration when the document does not parse with it.
 pub(crate) fn parse_document(xml: &str) -> Result<Document> {
-    parse_c14n_document(xml, false)
+    parse_c14n_document(xml, 0)
 }
 
-/// Parses XML for C14N processing; `dtdattr` applies DTD ATTLIST
-/// default attribute values (Ruby's exclusive C14N parse policy).
-fn parse_c14n_document(xml: &str, dtdattr: bool) -> Result<Document> {
+/// Parses XML for C14N processing with the given engine parse flags
+/// and the DOCTYPE-stripping fallback: `C14N_BLANK_FLAGS` for the
+/// inclusive lanes, `DTDATTR` for the exclusive lanes (Ruby's
+/// exclusive C14N parse policy), and none for comparison parsing.
+fn parse_c14n_document(xml: &str, flags: u32) -> Result<Document> {
     let options = ParseOptions {
-        flags: if dtdattr { parse_flags::DTDATTR } else { 0 },
+        flags,
         ..ParseOptions::default()
     };
     match Document::parse_with_options(xml.as_bytes(), &options) {
@@ -490,37 +512,6 @@ fn has_uri_scheme(uri: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-}
-
-/// Removes character-data segments that consist solely of XML
-/// whitespace (Ruby Canon's `noblanks` parse policy for C14N). CDATA
-/// sections, comments, processing instructions, tags, and DOCTYPE
-/// internal subsets are copied verbatim.
-#[must_use]
-pub fn strip_whitespace_only_text(xml: &str) -> String {
-    let bytes = xml.as_bytes();
-    let mut out = String::with_capacity(xml.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let end = markup_end(xml, i).unwrap_or(bytes.len());
-            out.push_str(&xml[i..end]);
-            i = end;
-        } else {
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'<' {
-                i += 1;
-            }
-            let segment = &xml[start..i];
-            if !segment
-                .chars()
-                .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
-            {
-                out.push_str(segment);
-            }
-        }
-    }
-    out
 }
 
 fn strip_doctype(xml: &str) -> Option<String> {

@@ -762,10 +762,18 @@ fn xml_round_trip_holds_across_corpus_inputs() {
         if input.contains("xmlns") {
             continue;
         }
-        // C14N (the apply result's canonical form) drops whitespace-only
-        // text, which xml:space="preserve" makes significant; the Ruby
-        // fixture corpus does not carry these either.
+        // C14N (the apply result's canonical form) drops ignorable
+        // blank runs under the engine's areBlanks classification
+        // (indentation between elements); an input whose raw tree is
+        // not equivalent to its canonical form (whitespace-only
+        // leaves, blanks in mixed content, CDATA-adjacent blanks)
+        // cannot round-trip the raw document, and xml:space="preserve"
+        // is not consulted by C14N. The Ruby fixture corpus carries no
+        // such whitespace-sensitive shapes either.
         if input.contains("xml:space") {
+            continue;
+        }
+        if !canon_rs::equivalent(Format::Xml, &input, &xml_canonical(&input)).unwrap_or(false) {
             continue;
         }
         if !inputs.contains(&input) {

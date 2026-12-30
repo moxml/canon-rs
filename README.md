@@ -88,15 +88,17 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
   `Canon::Formatters::HtmlFormatterBase` (attribute sort, whitespace
   normalization with pre/code/textarea/script/style preserved,
   serialization, block-element spacing); XHTML input under `Format::Html`
-  takes the XML parse + XML serialization branch (no such branch under
-  `Html4`/`Html5`, matching Ruby). HTML comparison runs the XML DOM
-  comparator with HTML defaults and HTML whitespace-sensitivity.
+  takes the XML parse + XML serialization branch (the XML declaration is
+  emitted only when the input carried one, and a leading whitespace/BOM
+  run ahead of the declaration is trimmed for the strict parse; no such
+  branch under `Html4`/`Html5`, matching Ruby). HTML comparison runs the
+  XML DOM comparator with HTML defaults and HTML whitespace-sensitivity.
 
 ### Format support and Ruby parity
 
 | Format | `canonical_form` | `canonical_digest` | Notes |
 | --- | --- | --- | --- |
-| `Xml` | Inclusive C14N 1.1 via the `leptris` crate (`with_comments` toggle) | SHA-256 of the C14N form — matches `Canon.digest_xml` | Whitespace-only character data is dropped before parsing (Ruby Canon's `noblanks` policy). CDATA is escaped as text. Relative namespace URIs are refused with `Error::XmlRelativeNamespaceUri`. |
+| `Xml` | Inclusive C14N 1.1 via the `leptris` crate (`with_comments` toggle) | SHA-256 of the C14N form — matches `Canon.digest_xml` | Whitespace-only runs drop only as indentation between elements (engine `DROP_WS_TEXT`, libxml2 `areBlanks`: a blank run survives after character data or as an element's only child). CDATA is escaped as text and its whitespace is literal. Relative namespace URIs are refused with `Error::XmlRelativeNamespaceUri`. |
 | `Json` | RFC 8785 JCS matching `Canon::Json::JCS` | SHA-256 of the JCS form | UTF-16 code-unit key sort, ES6 number serialization, RFC 8785 §3.2.2.2 escapes, `-0.0` → `0`, duplicate-key / lone-surrogate / `> 2^53` integer / non-finite refusals. |
 | `Yaml` | Deterministic key-sorted YAML matching `Canon::Formatters::YamlFormatter` | SHA-256 of the YAML form — matches `Canon.digest_yaml` | Parsed on the `yeptris` DOM; see "Engines" and "Matched YAML subset" below. |
 | `String` | — (comparison-only format, matching Ruby Canon's `:string`) | — | Equivalence is exact string equality; `canonical_form` returns `Error::UnsupportedFormat`. |
@@ -407,9 +409,11 @@ model:
   scalars such as `2020-01-02T03:04:05Z` return `Error::YamlUnsupported`.
 * YAML non-idempotence quirk: a nil mapping key dumps as Psych's `! ''`
   spelling and reloads as the empty string key, so re-canonicalizing that
-  exact output differs (matching Psych's own behavior). CDATA whitespace in
-  XML is preserved as text on the first canonicalization and dropped on a
-  second pass because of the `noblanks` policy — also matching Ruby Canon.
+  exact output differs (matching Psych's own behavior). A whitespace-only
+  CDATA run emits as literal text on the first canonicalization pass and,
+  when it precedes an element child, is dropped on a second pass because
+  the blank-run rule classifies the emitted text as indentation — also
+  matching Ruby Canon.
 
 ## Known limitations
 
