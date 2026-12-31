@@ -699,7 +699,7 @@ int main(void) {
       const char *single = "{\"b\":1,\"a\":2}";
       size_t len = 0;
       const char *data;
-      canon_result *result;
+      canon_result *md_result;
 
       expect_ok_str(canon_yaml_multidoc_canonical_form(yaml_docs,
                                                        strlen(yaml_docs)),
@@ -726,8 +726,8 @@ int main(void) {
 
       /* One-record JSON Lines digest equals the single-document JSON
        * canonical digest. */
-      result = canon_jsonl_canonical_digest(single, strlen(single), 0);
-      data = ok_data(result, &len, ("jsonl one-record digest"));
+      md_result = canon_jsonl_canonical_digest(single, strlen(single), 0);
+      data = ok_data(md_result, &len, ("jsonl one-record digest"));
       if (data != NULL) {
         canon_result *single_result =
             canon_canonical_digest("json", single, strlen(single));
@@ -739,7 +739,7 @@ int main(void) {
         }
         canon_result_free(single_result);
       }
-      canon_result_free(result);
+      canon_result_free(md_result);
 
       equal = -1;
       status = canon_jsonl_equivalent(jsonl_a, strlen(jsonl_a), jsonl_b,
