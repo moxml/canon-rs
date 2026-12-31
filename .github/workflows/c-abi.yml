@@ -2,8 +2,9 @@ name: C ABI
 
 # Builds canon-c (libcanon: the stable C ABI over canon-rs), compiles and
 # runs the C smoke test against canon-c/include/canon.h on Linux, macOS
-# and Windows, and attaches the per-platform C ABI archives to GitHub
-# releases (moxml/canon-rs#21, moxml/canon#454).
+# and Windows, runs the Go cgo smoke test (tests/go) on Linux, and
+# attaches the per-platform C ABI archives to GitHub releases
+# (moxml/canon-rs#21, moxml/canon#454).
 #
 # Release archive layout:
 #   canon-c-<version>-<target>.tar.gz (Linux/macOS): canon.h, libcanon.so
@@ -57,6 +58,16 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: canon-c/tests/c/run.sh
+
+      - uses: actions/setup-go@v5
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          go-version: stable
+
+      - name: Run the Go cgo smoke test (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: canon-c/tests/go/run.sh --no-build
 
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'

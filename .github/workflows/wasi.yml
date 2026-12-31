@@ -1,0 +1,106 @@
+name: WASI
+
+# Builds canon-wasi — the canon CLI for wasm32-wasip1, with the leptris
+# engine compiled from its bundled C sources by wasi-sdk's clang — runs
+# the smoke test under wasmtime, and attaches canon-wasi-<version>.wasm
+# to GitHub releases (moxml/canon#454).
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "canon-wasi/**"
+      - "src/**"
+      - "Cargo.toml"
+      - ".github/workflows/wasi.yml"
+  workflow_dispatch:
+  release:
+    types: [published]
+
+concurrency:
+  group: wasi-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WASI_SDK_VERSION: "35"
+  WASMTIME_VERSION: "52.0.1"
+
+jobs:
+  wasi:
+    name: WASI build + smoke (wasm32-wasip1)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: Install wasi-sdk
+        shell: bash
+        run: |
+          curl -sSL -o wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz"
+          tar -xzf wasi-sdk.tar.gz
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux" >> "$GITHUB_ENV"
+
+      - name: Install wasmtime
+        shell: bash
+        run: |
+          curl -sSL -o wasmtime.tar.xz \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v${WASMTIME_VERSION}/wasmtime-v${WASMTIME_VERSION}-x86_64-linux.tar.xz"
+          tar -xJf wasmtime.tar.xz
+          echo "$PWD/wasmtime-v${WASMTIME_VERSION}-x86_64-linux" >> "$GITHUB_PATH"
+
+      - name: Build the WASI binary
+        shell: bash
+        run: |
+          # canon-wasi/build.sh points cc at wasi-sdk's clang/ar, supplies
+          # the empty libm.a placeholder leptris's vendored -lm directive
+          # needs on WASI, and builds the wasm32-wasip1 release module.
+          WASI_SDK="$WASI_SDK_PATH" canon-wasi/build.sh
+          cp canon-wasi/target/wasm32-wasip1/release/canon-wasi.wasm canon-wasi.wasm
+          ls -l canon-wasi.wasm
+
+      - name: Smoke test under wasmtime
+        run: bash canon-wasi/tests/smoke.sh canon-wasi.wasm
+
+      - name: Package the release artifact
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ARTIFACT="canon-wasi-${VERSION}.wasm"
+          cp canon-wasi.wasm "$ARTIFACT"
+          echo "ARTIFACT=${ARTIFACT}" >> "$GITHUB_ENV"
+          echo "WASM_BYTES=$(wc -c < "$ARTIFACT")" >> "$GITHUB_ENV"
+          ls -l "$ARTIFACT"
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "$ARTIFACT" --clobber
+
+      - name: Record the artifact on the release body
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq '.id')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RID" --jq '.body' > body.md
+          printf '%s\n' \
+            "" \
+            "## WASI command" \
+            "" \
+            "Attached: \`$ARTIFACT\` ($WASM_BYTES bytes)" \
+            "" \
+            "The canon contract as a wasm32-wasip1 command — canonicalize, digest, equivalent and diff for XML, JSON and HTML (YAML is refused in every wasm32 build). Run it under any WASI preview1 runtime, e.g. \`wasmtime run --dir=. canon-wasi.wasm canonicalize xml doc.xml\`. See canon-wasi/README.md." \
+            >> body.md
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RID" -F body=@body.md --jq '.id'
