@@ -9,8 +9,10 @@ use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, canonical_form_with,
     canonicalize_exclusive_with, canonicalize_io, canonicalize_subset, compare, diff_with_profile,
     digest_io, equivalent, equivalent_with_profile, jcs_canonicalize, jcs_serialize,
-    ruby_canonical_digest, ruby_canonical_form, CanonicalizeOptions, CompareOptions, DiffCode,
-    DiffValue, Dimension, Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue, Profile,
+    ruby_canonical_digest, ruby_canonical_form, semantic_diff_json_with_options, AttributeOrder,
+    AttributeValues, CanonicalizeOptions, CommentsBehavior, CompareOptions, CustomMatchOptions,
+    DiffCode, DiffValue, Dimension, Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue,
+    Profile, SemanticDiffOptions, TextBehavior, XmlMatchOptions,
 };
 use serde_json::Value;
 
@@ -946,4 +948,161 @@ fn html_equivalence_goldens_match_ruby_canon() {
             }
         }
     }
+}
+
+fn semantic_options_from_case(case: &Value) -> SemanticDiffOptions {
+    let profile = profile_from(case["profile"].as_str().unwrap_or("default"));
+    let mut options = SemanticDiffOptions::with_profile(profile);
+    if let Some(match_options) = case.get("match").and_then(Value::as_object) {
+        let mut xml = XmlMatchOptions::from_profile(profile);
+        for (key, value) in match_options {
+            let value = value.as_str().unwrap_or_default();
+            match key.as_str() {
+                "comments" => {
+                    xml.comments = if value == "ignore" {
+                        CommentsBehavior::Ignore
+                    } else {
+                        CommentsBehavior::Strict
+                    };
+                }
+                "attribute_order" => {
+                    xml.attribute_order = if value == "strict" {
+                        AttributeOrder::Strict
+                    } else {
+                        AttributeOrder::Ignore
+                    };
+                }
+                "attribute_values" => {
+                    xml.attribute_values = if value == "normalize" {
+                        AttributeValues::Normalize
+                    } else {
+                        AttributeValues::Strict
+                    };
+                }
+                "text_content" => {
+                    xml.text_content = if value == "normalize" {
+                        TextBehavior::Normalize
+                    } else {
+                        TextBehavior::Strict
+                    };
+                }
+                other => panic!("unsupported semantic match option {other} in corpus"),
+            }
+        }
+        options.custom = Some(CustomMatchOptions::Xml(xml));
+    }
+    options
+}
+
+fn sorted_semantic_matches(value: &Value) -> Vec<Value> {
+    let mut entries: Vec<Value> = value
+        .as_array()
+        .expect("matches is an array")
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "a": entry["a"],
+                "b": entry["b"],
+                "a_label": entry["a_label"],
+                "b_label": entry["b_label"],
+            })
+        })
+        .collect();
+    entries.sort_by(|left, right| {
+        let key = |value: &Value| {
+            (
+                value["a"].as_str().unwrap_or("").to_string(),
+                value["b"].as_str().unwrap_or("").to_string(),
+            )
+        };
+        key(left).cmp(&key(right))
+    });
+    entries
+}
+
+#[test]
+fn semantic_diff_goldens_match_ruby_canon() {
+    let gold = goldens();
+    let section = gold["semantic_diff"]
+        .as_object()
+        .expect("semantic_diff corpus section");
+    assert!(!section.is_empty());
+    let mut failures: Vec<String> = Vec::new();
+    for (name, case) in section {
+        let format = case["format"]
+            .as_str()
+            .expect("semantic corpus format")
+            .parse::<Format>()
+            .expect("known format");
+        let options = semantic_options_from_case(case);
+        let json = match semantic_diff_json_with_options(
+            format,
+            case["a"].as_str().unwrap(),
+            case["b"].as_str().unwrap(),
+            &options,
+        ) {
+            Ok(json) => json,
+            Err(error) => {
+                failures.push(format!("{name}: error {error}"));
+                continue;
+            }
+        };
+        let actual: Value = serde_json::from_str(&json).expect("valid JSON output");
+        let expected_equivalent = case["equivalent"].as_bool().unwrap();
+        if actual["equivalent"] != Value::Bool(expected_equivalent) {
+            failures.push(format!(
+                "{name}: equivalent expected {expected_equivalent}, got {}",
+                actual["equivalent"]
+            ));
+        }
+        if actual["operations"] != case["operations"] {
+            failures.push(format!(
+                "{name}: operations\n  expected {}\n  actual   {}",
+                case["operations"], actual["operations"]
+            ));
+        }
+        if actual["differences"] != case["differences"] {
+            failures.push(format!(
+                "{name}: differences\n  expected {}\n  actual   {}",
+                case["differences"], actual["differences"]
+            ));
+        }
+        let expected_matches = sorted_semantic_matches(&case["matches"]);
+        let actual_matches = sorted_semantic_matches(&actual["matches"]);
+        if actual_matches != expected_matches {
+            failures.push(format!(
+                "{name}: matches\n  expected {expected_matches:?}\n  actual   {actual_matches:?}"
+            ));
+        }
+        // Ruby statistics keys are pinned; canon-rs phase counters live
+        // under `matcher`.
+        let expected_stats = case["statistics"].as_object().unwrap();
+        let actual_stats = actual["statistics"].as_object().unwrap();
+        for (key, expected) in expected_stats {
+            if actual_stats.get(key) != Some(expected) {
+                failures.push(format!(
+                    "{name}: statistics.{key} expected {expected}, got {:?}",
+                    actual_stats.get(key)
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} semantic_diff corpus mismatch(es):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    // The wasm/shape extras stay out of the Ruby statistics object.
+    let probe = semantic_diff_json_with_options(
+        Format::Xml,
+        "<root><a>1</a></root>",
+        "<root><a>1</a></root>",
+        &SemanticDiffOptions::default(),
+    )
+    .expect("json runs");
+    let probe: Value = serde_json::from_str(&probe).unwrap();
+    assert_eq!(probe["algorithm"], "semantic");
+    assert_eq!(probe["statistics"].as_object().unwrap().len(), 9);
+    assert_eq!(probe["matcher"]["keyed_matches"], 0);
 }

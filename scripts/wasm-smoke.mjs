@@ -19,6 +19,9 @@ import {
   jcs_canonicalize,
   equivalent,
   diff,
+  semantic_diff,
+  semantic_diff_options,
+  semantic_equivalent,
   patch_generate,
   patch_apply,
   merge_patch,
@@ -169,6 +172,51 @@ for (const section of ["json_diffs", "yaml_diffs"]) {
       JSON.stringify(pairs),
       JSON.stringify(c.differences.map((d) => [d.path, d.code])),
     );
+  }
+}
+
+for (const [name, c] of Object.entries(corpus.semantic_diff ?? {})) {
+  const label = `semantic_diff/${name}`;
+  if (c.format === "yaml") {
+    refusesYaml(label, () =>
+      semantic_diff_options("yaml", c.a, c.b, JSON.stringify({ profile: c.profile ?? "default" })),
+    );
+    continue;
+  }
+  const options = { profile: c.profile ?? "default" };
+  if (c.match && Object.keys(c.match).length > 0) options.match = c.match;
+  const result = JSON.parse(
+    Object.keys(options).length > 1 || options.profile !== "default"
+      ? semantic_diff_options(c.format, c.a, c.b, JSON.stringify(options))
+      : semantic_diff(c.format, c.a, c.b, options.profile),
+  );
+  check(`${label} equivalent`, result.equivalent, c.equivalent);
+  if (!c.match || Object.keys(c.match).length === 0) {
+    check(
+      `${label} equivalent (semantic_equivalent)`,
+      semantic_equivalent(c.format, c.a, c.b, options.profile),
+      c.equivalent,
+    );
+  }
+  checkJsonText(`${label} operations`, JSON.stringify(result.operations), JSON.stringify(c.operations));
+  checkJsonText(`${label} differences`, JSON.stringify(result.differences), JSON.stringify(c.differences));
+  const codeUnitCompare = (left, right) =>
+    left < right ? -1 : left > right ? 1 : 0;
+  const sorted = (matches) =>
+    [...matches].sort((left, right) => {
+      const prime = codeUnitCompare(String(left.a), String(right.a));
+      return prime !== 0 ? prime : codeUnitCompare(String(left.b), String(right.b));
+    });
+  checkJsonText(`${label} matches`, JSON.stringify(sorted(result.matches)), JSON.stringify(c.matches));
+  for (const key of [
+    "tree1_nodes",
+    "tree2_nodes",
+    "hash_matches",
+    "similarity_matches",
+    "propagation_matches",
+    "total_matches",
+  ]) {
+    check(`${label} statistics.${key}`, result.statistics[key], c.statistics[key]);
   }
 }
 

@@ -13,3 +13,4 @@ mod formatter;
 
 pub use compare::{compare_with, compare_with_options};
 pub use formatter::canonical_form;
+pub(crate) use formatter::parse_html_document;
