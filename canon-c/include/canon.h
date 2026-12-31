@@ -44,7 +44,8 @@
  * Strings and input validation
  * ----------------------------
  * - `format` is a NUL-terminated ASCII format name: "xml", "json", "yaml"
- *   (or "yml"), "html", "html4", "html5" or "string" (comparison-only).
+ *   (or "yml"), "toml", "html", "html4", "html5" or "string"
+ *   (comparison-only).
  * - `profile` is a NUL-terminated comparison profile name: "default",
  *   "strict", "rendered", "spec_friendly", "content_only", "html4" or
  *   "html5". NULL or an empty string selects "default".

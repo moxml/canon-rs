@@ -118,6 +118,16 @@ fn canonical_forms_and_digests() {
     let result = canon_canonical_form(yaml_format.as_ptr(), ptr_of(yaml), yaml.len());
     assert_eq!(result_text(result), "---\na: 1\nb: 2\n");
 
+    let toml = "b = 2\na = 1\n";
+    let toml_format = cstr("toml");
+    let result = canon_canonical_form(toml_format.as_ptr(), ptr_of(toml), toml.len());
+    assert_eq!(result_text(result), "a = 1\nb = 2\n");
+    let result = canon_canonical_digest(toml_format.as_ptr(), ptr_of(toml), toml.len());
+    assert_eq!(
+        result_text(result),
+        "fe9c2dadb34bee2ae03fc8fe25e26c64ce2f572a53a127db5d6e73899b64fc11"
+    );
+
     let html = "<p>hi</p>";
     let html_format = cstr("html");
     let result = canon_canonical_form(html_format.as_ptr(), ptr_of(html), html.len());
@@ -465,8 +475,8 @@ fn error_statuses_and_messages() {
     assert_eq!(status, CanonStatus::Parse);
     assert!(message.contains("XML parse error"), "{message}");
 
-    let toml = cstr("toml");
-    let result = canon_canonical_form(toml.as_ptr(), ptr_of("x"), 1);
+    let ini = cstr("ini");
+    let result = canon_canonical_form(ini.as_ptr(), ptr_of("x"), 1);
     let (status, message) = result_error(result);
     assert_eq!(status, CanonStatus::Unsupported);
     assert!(message.contains("Unsupported format"), "{message}");
@@ -561,7 +571,7 @@ fn error_statuses_and_messages() {
 
 #[test]
 fn last_error_lifecycle_and_thread_locality() {
-    let format = cstr("toml");
+    let format = cstr("ini");
     let result = canon_canonical_form(format.as_ptr(), ptr_of("x"), 1);
     assert_eq!(result_error(result).0, CanonStatus::Unsupported);
 
@@ -591,8 +601,8 @@ fn last_error_lifecycle_and_thread_locality() {
         canon_result_free(result);
         assert!(canon_last_error().is_null());
 
-        let toml = cstr("toml");
-        let result = canon_canonical_form(toml.as_ptr(), ptr_of("x"), 1);
+        let ini = cstr("ini");
+        let result = canon_canonical_form(ini.as_ptr(), ptr_of("x"), 1);
         assert_eq!(canon_result_status(result), CanonStatus::Unsupported);
         canon_result_free(result);
         let error = canon_last_error();
@@ -614,8 +624,8 @@ fn last_error_lifecycle_and_thread_locality() {
     assert!(canon_last_error().is_null());
 
     // A status-only call also clears the slot on success.
-    let toml = cstr("toml");
-    let result = canon_canonical_form(toml.as_ptr(), ptr_of("x"), 1);
+    let ini = cstr("ini");
+    let result = canon_canonical_form(ini.as_ptr(), ptr_of("x"), 1);
     assert_eq!(result_error(result).0, CanonStatus::Unsupported);
     let json = cstr("json");
     let mut equal: c_int = -1;

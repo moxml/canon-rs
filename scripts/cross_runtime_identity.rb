@@ -452,6 +452,29 @@ corpus.fetch("rdfc_canonical", {}).each do |name, c|
           Canon::Rdfc.canonical_digest(input))
 end
 
+# TOML identity section (moxml/canon#444): canonical TOML and its
+# SHA-256 digest; error rows must be refused. Canon::Toml requires the
+# teptris engine gem (not a gemspec dependency yet) and ships from the
+# canon gem release that carries TOML support; the section is skipped
+# with a notice when the released gem or the binding lacks it, so the
+# gate stays honest until that release lands.
+if !defined?(Canon::Toml) || !Canon::Toml.available?
+  warn "cross-runtime identity: TOML section skipped " \
+       "(Canon::Toml or the teptris engine is not available)"
+elsif corpus.key?("toml_canonical")
+  corpus.fetch("toml_canonical").each do |name, c|
+    input = c.fetch("input")
+    if c.key?("error")
+      expect_error("toml_canonical/#{name}") { Canon::Toml.canonical_form(input) }
+      next
+    end
+    compare("toml_canonical/#{name}", c.fetch("canonical"),
+            Canon::Toml.canonical_form(input))
+    compare("toml_canonical/#{name} digest", c.fetch("digest"),
+            Canon::Toml.canonical_digest(input))
+  end
+end
+
 if failures.empty?
   puts "cross-runtime identity: OK (Ruby canon reproduces the shared corpus)"
 else

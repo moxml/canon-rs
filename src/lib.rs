@@ -1,5 +1,5 @@
 //! canon-rs — canonicalization, canonical digests, and equivalence
-//! for XML, JSON, and YAML: the Rust port of the Ruby `canon`
+//! for XML, JSON, YAML and TOML: the Rust port of the Ruby `canon`
 //! contract.
 //!
 //! # Canonical forms
@@ -17,10 +17,14 @@
 //! * [`Format::Yaml`] — deterministic key-sorted YAML matching
 //!   `Canon::Formatters::YamlFormatter` (see the README for the
 //!   matched subset).
+//! * [`Format::Toml`] — Canon's deterministic canonical TOML 1.1 form
+//!   ([`toml`]): key-sorted tables and arrays of tables, normalized
+//!   inline/table surface forms, canonical scalars — shared byte for
+//!   byte with Ruby `Canon::Toml`.
 //!
 //! [`ruby_canonical_form`] / [`ruby_canonical_digest`] expose exact
-//! `Canon.format` / `Canon.digest` parity for all three formats
-//! (including Ruby's sorted pretty JSON formatter for JSON).
+//! `Canon.format` / `Canon.digest` parity for all three formatter
+//! formats (including Ruby's sorted pretty JSON formatter for JSON).
 //!
 //! # Streaming
 //!
@@ -74,6 +78,8 @@ pub mod patch;
 pub mod rdfc;
 pub mod semantic;
 pub mod stream;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod toml;
 mod util;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
 mod wasmface;
@@ -89,7 +95,7 @@ pub use compare::{
     AttributeOrder, AttributeValues, CommentsBehavior, CompareOptions, ComparisonResult,
     CustomMatchOptions, DiffCode, DiffValue, Difference, Dimension, ElementPosition,
     JsonMatchOptions, KeyOrderBehavior, NamespacePrefix, Profile, ProfileDefinition, TextBehavior,
-    XmlMatchOptions, YamlMatchOptions,
+    TomlMatchOptions, XmlMatchOptions, YamlMatchOptions,
 };
 pub use error::{Error, Result};
 pub use format::Format;
@@ -108,6 +114,8 @@ pub use semantic::{
 };
 pub use stream::{canonicalize_io, canonicalize_io_with, digest_io, CanonicalStream, DigestStream};
 #[cfg(not(target_arch = "wasm32"))]
+pub use toml::{TomlDatetime, TomlDatetimeKind, TomlValue};
+#[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;
 
 pub use xml::{
@@ -122,6 +130,57 @@ pub(crate) fn yaml_unavailable_in_wasm() -> Error {
         "yaml is not available in the wasm bundle (the yeptris engine has no freestanding wasm build)"
             .to_string(),
     )
+}
+
+/// The wasm bundle ships without the TOML engine (teptris is an FFI
+/// crate with the same non-wasm story as yeptris): every TOML surface
+/// refuses explicitly instead of degrading.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn toml_unavailable_in_wasm() -> Error {
+    Error::UnsupportedFormat(
+        "toml is not available in the wasm bundle (the teptris engine has no freestanding wasm build)"
+            .to_string(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_canonical_form_inner(content: &str) -> Result<String> {
+    toml::canonical_form(content)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn toml_canonical_form_inner(_content: &str) -> Result<String> {
+    Err(toml_unavailable_in_wasm())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_diff_inner(
+    first: &str,
+    second: &str,
+    options: &CompareOptions,
+) -> Result<ComparisonResult> {
+    let result = match options.custom {
+        Some(CustomMatchOptions::Toml(toml_options)) => {
+            toml::compare_with_options(first, second, &toml_options)?
+        }
+        _ => toml::compare_with(first, second, options.profile)?,
+    };
+    Ok(ComparisonResult {
+        format: Format::Toml,
+        profile: options.profile,
+        profile_definition: None,
+        differences: result.differences,
+        equivalent: result.equivalent,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn toml_diff_inner(
+    _first: &str,
+    _second: &str,
+    _options: &CompareOptions,
+) -> Result<ComparisonResult> {
+    Err(toml_unavailable_in_wasm())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -197,6 +256,7 @@ pub fn canonical_form_with(
         Format::Xml => xml::canonicalize(content, options.with_comments),
         Format::Json => json::jcs_canonicalize(content),
         Format::Yaml => yaml_canonical_form(content),
+        Format::Toml => toml_canonical_form_inner(content),
         Format::Html | Format::Html4 | Format::Html5 => html::canonical_form(content, format),
         Format::String => Err(Error::UnsupportedFormat(
             "string is a comparison-only format with no canonical form".to_string(),
@@ -241,6 +301,7 @@ pub fn ruby_canonical_form(format: Format, content: &str) -> Result<String> {
         Format::Xml => xml::canonicalize(content, false),
         Format::Json => json::canon_form_formatter(content),
         Format::Yaml => yaml_canonical_form(content),
+        Format::Toml => toml_canonical_form_inner(content),
         Format::Html | Format::Html4 | Format::Html5 => html::canonical_form(content, format),
         Format::String => Err(Error::UnsupportedFormat(
             "string is a comparison-only format with no canonical form".to_string(),
@@ -297,6 +358,65 @@ pub fn parse_json(content: &str) -> Result<JsonValue> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_yaml(content: &str) -> Result<YamlValue> {
     yaml::parse(content)
+}
+
+/// Parses TOML text into a [`TomlValue`] tree (the root is a table).
+///
+/// Uses the teptris engine's permissive TOML 1.1 grammar; document
+/// order is preserved in the tree and comments are dropped.
+///
+/// # Errors
+///
+/// Returns [`Error::TomlParse`] for malformed input and
+/// [`Error::SizeLimitExceeded`] past the `toml_depth` / `toml_nodes`
+/// hazard limits.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_toml(content: &str) -> Result<TomlValue> {
+    toml::parse(content)
+}
+
+/// Canon's canonical TOML 1.1 form of a document (see the [`toml`]
+/// module for the rules and limits).
+///
+/// # Errors
+///
+/// Returns [`Error::TomlParse`] for malformed input and
+/// [`Error::SizeLimitExceeded`] past a hazard limit; on the wasm bundle
+/// TOML is unavailable and every call refuses with
+/// [`Error::UnsupportedFormat`].
+pub fn toml_canonical_form(content: &str) -> Result<String> {
+    toml_canonical_form_inner(content)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical TOML form of a
+/// document.
+///
+/// # Errors
+///
+/// As [`toml_canonical_form`].
+pub fn toml_canonical_digest(content: &str) -> Result<String> {
+    let canonical = toml_canonical_form(content)?;
+    Ok(util::sha256_hex(canonical.as_bytes()))
+}
+
+/// True when two TOML documents share one canonical form (data-model
+/// equivalence across surface forms).
+///
+/// # Errors
+///
+/// As [`toml_canonical_form`] for either input.
+pub fn toml_equivalent(first: &str, second: &str) -> Result<bool> {
+    Ok(toml_diff(first, second)?.equivalent)
+}
+
+/// Structured data-model diff of two TOML documents under the default
+/// comparison profile.
+///
+/// # Errors
+///
+/// As [`toml_canonical_form`] for either input.
+pub fn toml_diff(first: &str, second: &str) -> Result<ComparisonResult> {
+    toml_diff_inner(first, second, &CompareOptions::default())
 }
 
 /// RFC 8949 Section 4.2.1 deterministic encoding of any well-formed CBOR
@@ -505,6 +625,7 @@ pub fn diff_with_options(
             })
         }
         Format::Yaml => yaml_diff(first, second, options),
+        Format::Toml => toml_diff_inner(first, second, options),
         Format::String => Ok(string_comparison(format, first, second, options.profile)),
         Format::Html | Format::Html4 | Format::Html5 => {
             let result = match options.custom {

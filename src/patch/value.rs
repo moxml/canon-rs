@@ -1,10 +1,12 @@
-//! The JSON/YAML data model the RFC 6902/7396 patch layer operates on.
+//! The JSON/YAML/TOML data model the RFC 6902/7396 patch layer
+//! operates on.
 //!
-//! One value type covers both tree formats: JSON objects are mappings
-//! whose keys are strings, YAML mappings may carry any scalar key
-//! (`1`, `:sym`, `true`, ...). `Int` and `Float` stay distinct — the
-//! YAML lane never round-trips through JSON, so `1` and `1.0` remain a
-//! difference.
+//! One value type covers the tree formats: JSON and TOML tables are
+//! mappings whose keys are strings, YAML mappings may carry any scalar
+//! key (`1`, `:sym`, `true`, ...). `Int` and `Float` stay distinct —
+//! the YAML and TOML lanes never round-trip through JSON, so `1` and
+//! `1.0` remain a difference. TOML date-times ride as their canonical
+//! TOML spelling in [`PatchValue::Datetime`].
 
 use crate::error::Result;
 use crate::json::{JsonNumber, JsonValue};
@@ -27,6 +29,8 @@ pub enum PatchValue {
     Date(String),
     /// YAML symbol scalar (`:name`).
     Symbol(String),
+    /// TOML date-time value, carried as its canonical TOML spelling.
+    Datetime(String),
     /// Array / YAML sequence.
     Sequence(Vec<PatchValue>),
     /// Object / YAML mapping (ordered key-value pairs).
@@ -57,6 +61,7 @@ impl PatchValue {
             PatchValue::Float(value) => ruby_float_to_s(*value),
             PatchValue::String(text) | PatchValue::Date(text) => text.clone(),
             PatchValue::Symbol(name) => name.clone(),
+            PatchValue::Datetime(text) => text.clone(),
             PatchValue::Sequence(items) => {
                 let parts: Vec<String> = items.iter().map(PatchValue::inspect_ruby).collect();
                 format!("[{}]", parts.join(", "))
@@ -82,6 +87,7 @@ impl PatchValue {
             PatchValue::Float(value) => ruby_float_to_s(*value),
             PatchValue::String(text) | PatchValue::Date(text) => format!("{text:?}"),
             PatchValue::Symbol(name) => format!(":{name}"),
+            PatchValue::Datetime(text) => format!("{text:?}"),
             PatchValue::Sequence(items) => {
                 let parts: Vec<String> = items.iter().map(PatchValue::inspect_ruby).collect();
                 format!("[{}]", parts.join(", "))
@@ -140,9 +146,10 @@ impl PatchValue {
             PatchValue::Bool(flag) => JsonValue::Bool(*flag),
             PatchValue::Int(number) => JsonValue::Number(JsonNumber::Int(*number)),
             PatchValue::Float(number) => JsonValue::Number(JsonNumber::Float(*number)),
-            PatchValue::String(text) | PatchValue::Date(text) | PatchValue::Symbol(text) => {
-                JsonValue::String(text.clone())
-            }
+            PatchValue::String(text)
+            | PatchValue::Date(text)
+            | PatchValue::Symbol(text)
+            | PatchValue::Datetime(text) => JsonValue::String(text.clone()),
             PatchValue::Sequence(items) => {
                 JsonValue::Array(items.iter().map(PatchValue::to_json_value).collect())
             }
@@ -175,6 +182,31 @@ impl PatchValue {
     /// floats.
     pub fn to_json_pretty(&self) -> Result<String> {
         crate::json::generate_pretty(&self.to_json_value())
+    }
+
+    /// Converts a parsed TOML value into the patch model.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn from_toml(value: &crate::toml::TomlValue) -> PatchValue {
+        use crate::toml::TomlValue;
+        match value {
+            TomlValue::String(text) => PatchValue::String(text.clone()),
+            TomlValue::Integer(number) => PatchValue::Int(i128::from(*number)),
+            TomlValue::Float(number) => PatchValue::Float(*number),
+            TomlValue::Boolean(flag) => PatchValue::Bool(*flag),
+            TomlValue::Datetime(datetime) => PatchValue::Datetime(datetime.to_string()),
+            TomlValue::Array(items) => {
+                PatchValue::Sequence(items.iter().map(PatchValue::from_toml).collect())
+            }
+            TomlValue::Table(entries) => PatchValue::Mapping(
+                entries
+                    .iter()
+                    .map(|(key, item)| {
+                        (PatchValue::String(key.clone()), PatchValue::from_toml(item))
+                    })
+                    .collect(),
+            ),
+        }
     }
 
     /// Converts a parsed YAML value into the patch model.
@@ -215,6 +247,7 @@ impl PatchValue {
             PatchValue::String(text) => YamlValue::String(text.clone()),
             PatchValue::Date(text) => YamlValue::Date(text.clone()),
             PatchValue::Symbol(name) => YamlValue::Symbol(name.clone()),
+            PatchValue::Datetime(text) => YamlValue::String(text.clone()),
             PatchValue::Sequence(items) => {
                 YamlValue::Sequence(items.iter().map(PatchValue::to_yaml_value).collect())
             }
@@ -257,6 +290,46 @@ impl PatchValue {
         #[cfg(target_arch = "wasm32")]
         {
             Err(crate::yaml_unavailable_in_wasm())
+        }
+    }
+
+    /// The value's canonical bytes in the TOML format (the canonical
+    /// TOML value spelling: sorted inline tables, canonical scalars),
+    /// matching `Canon::Toml` on the `:toml` lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::PatchUnrepresentable`] for a null value
+    /// or a non-string table key, and the no-TOML-in-wasm refusal on
+    /// wasm32.
+    pub(crate) fn canonical_key_toml(&self) -> Result<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::toml::patch_value_text(self)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(crate::toml_unavailable_in_wasm())
+        }
+    }
+
+    /// Canonical TOML document form (the TOML patch lane's renderer:
+    /// the root must be a table).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::PatchUnrepresentable`] when the value
+    /// cannot be a TOML document (a non-table root, a non-string table
+    /// key, a null value or an out-of-range integer), and the
+    /// no-TOML-in-wasm refusal on wasm32.
+    pub(crate) fn render_toml(&self) -> Result<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::toml::render_patch_value(self)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(crate::toml_unavailable_in_wasm())
         }
     }
 

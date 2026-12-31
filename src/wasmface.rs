@@ -369,7 +369,10 @@ fn semantic_options_from_json(
         options.max_node_count = limit as usize;
     }
     if let Some(match_object) = object.get("match").and_then(serde_json::Value::as_object) {
-        if !matches!(format, Format::Json | Format::Yaml | Format::String) {
+        if !matches!(
+            format,
+            Format::Json | Format::Yaml | Format::Toml | Format::String
+        ) {
             let mut xml = crate::XmlMatchOptions::from_profile(options.profile);
             for (key, value) in match_object {
                 let text = value.as_str().unwrap_or_default();

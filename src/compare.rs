@@ -217,6 +217,29 @@ impl DiffValue {
         }
     }
 
+    /// Convert a TOML value tree into its diff form.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn from_toml(value: &crate::toml::TomlValue) -> DiffValue {
+        use crate::toml::TomlValue;
+        match value {
+            TomlValue::String(s) => DiffValue::String(s.clone()),
+            TomlValue::Integer(i) => DiffValue::Int(i128::from(*i)),
+            TomlValue::Float(f) => DiffValue::Float(*f),
+            TomlValue::Boolean(b) => DiffValue::Bool(*b),
+            TomlValue::Datetime(datetime) => DiffValue::String(datetime.to_string()),
+            TomlValue::Array(items) => {
+                DiffValue::Sequence(items.iter().map(DiffValue::from_toml).collect())
+            }
+            TomlValue::Table(entries) => DiffValue::Mapping(
+                entries
+                    .iter()
+                    .map(|(k, v)| (DiffValue::String(k.clone()), DiffValue::from_toml(v)))
+                    .collect(),
+            ),
+        }
+    }
+
     /// Convert a YAML value tree into its diff form.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
@@ -569,6 +592,36 @@ impl YamlMatchOptions {
     }
 }
 
+/// Per-dimension TOML match options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TomlMatchOptions {
+    /// Table key order behavior.
+    pub key_order: KeyOrderBehavior,
+}
+
+impl TomlMatchOptions {
+    /// Expands a preset profile into its TOML match options.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedProfile`] for profiles TOML does
+    /// not define (`Rendered`, `Html4`, `Html5`).
+    pub fn from_profile(profile: Profile) -> Result<Self> {
+        match profile {
+            Profile::Strict => Ok(TomlMatchOptions {
+                key_order: KeyOrderBehavior::Strict,
+            }),
+            Profile::Default | Profile::SpecFriendly | Profile::ContentOnly => {
+                Ok(TomlMatchOptions::default())
+            }
+            Profile::Rendered | Profile::Html4 | Profile::Html5 => Err(Error::UnsupportedProfile {
+                format: Format::Toml,
+                profile: profile.to_string(),
+            }),
+        }
+    }
+}
+
 /// Custom per-dimension match options for the compared format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustomMatchOptions {
@@ -578,6 +631,8 @@ pub enum CustomMatchOptions {
     Json(JsonMatchOptions),
     /// YAML match options.
     Yaml(YamlMatchOptions),
+    /// TOML match options.
+    Toml(TomlMatchOptions),
 }
 
 impl CustomMatchOptions {
@@ -586,8 +641,9 @@ impl CustomMatchOptions {
     /// # Errors
     ///
     /// Returns [`Error::UnsupportedProfile`] for a format/profile
-    /// combination the format does not define (`Rendered` for JSON and
-    /// YAML; every profile for the comparison-only `String` format).
+    /// combination the format does not define (`Rendered` for JSON,
+    /// YAML and TOML; every profile for the comparison-only `String`
+    /// format).
     pub fn from_profile(format: Format, profile: Profile) -> Result<Self> {
         match format {
             Format::Xml => Ok(CustomMatchOptions::Xml(XmlMatchOptions::from_profile(
@@ -597,6 +653,9 @@ impl CustomMatchOptions {
                 profile,
             )?)),
             Format::Yaml => Ok(CustomMatchOptions::Yaml(YamlMatchOptions::from_profile(
+                profile,
+            )?)),
+            Format::Toml => Ok(CustomMatchOptions::Toml(TomlMatchOptions::from_profile(
                 profile,
             )?)),
             Format::Html | Format::Html4 | Format::Html5 => Ok(CustomMatchOptions::Xml(

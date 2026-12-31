@@ -66,7 +66,10 @@ impl ResolvedPolicy {
     /// dimension is not a configured match dimension for the format,
     /// which Ruby's `behavior_for` returns as `nil` → normative).
     pub(crate) fn behavior_for(&self, dimension: &str) -> Option<&'static str> {
-        let xml_family = !matches!(self.format, Format::Json | Format::Yaml | Format::String);
+        let xml_family = !matches!(
+            self.format,
+            Format::Json | Format::Yaml | Format::Toml | Format::String
+        );
         let yaml = self.format == Format::Yaml;
         match dimension {
             "text_content" => Some(match self.text_content {
@@ -111,7 +114,9 @@ pub(crate) fn resolve_policy(
 
     if let Some(custom) = custom {
         match custom {
-            CustomMatchOptions::Xml(options) if !matches!(format, Format::Json | Format::Yaml) => {
+            CustomMatchOptions::Xml(options)
+                if !matches!(format, Format::Json | Format::Yaml | Format::Toml) =>
+            {
                 return Ok(ResolvedPolicy {
                     format,
                     text_content: options.text_content,
@@ -154,6 +159,23 @@ pub(crate) fn resolve_policy(
                     attribute_order: AttributeOrder::Ignore,
                     element_position: ElementPosition::Ignore,
                     comments,
+                    namespace_prefix: NamespacePrefix::Significant,
+                    canonicalize_first: false,
+                });
+            }
+            CustomMatchOptions::Toml(options) if format == Format::Toml => {
+                let _ = options;
+                let text_content = match profile {
+                    Profile::ContentOnly => TextBehavior::Normalize,
+                    _ => TextBehavior::Strict,
+                };
+                return Ok(ResolvedPolicy {
+                    format,
+                    text_content,
+                    attribute_values: AttributeValues::Strict,
+                    attribute_order: AttributeOrder::Ignore,
+                    element_position: ElementPosition::Ignore,
+                    comments: CommentsBehavior::Strict,
                     namespace_prefix: NamespacePrefix::Significant,
                     canonicalize_first: false,
                 });
@@ -201,6 +223,24 @@ pub(crate) fn resolve_policy(
                 attribute_order: AttributeOrder::Ignore,
                 element_position: ElementPosition::Ignore,
                 comments,
+                namespace_prefix: NamespacePrefix::Significant,
+                canonicalize_first: false,
+            })
+        }
+        Format::Toml => {
+            use crate::compare::TomlMatchOptions;
+            let _ = TomlMatchOptions::from_profile(profile)?;
+            let text_content = match profile {
+                Profile::ContentOnly => TextBehavior::Normalize,
+                _ => TextBehavior::Strict,
+            };
+            Ok(ResolvedPolicy {
+                format,
+                text_content,
+                attribute_values: AttributeValues::Strict,
+                attribute_order: AttributeOrder::Ignore,
+                element_position: ElementPosition::Ignore,
+                comments: CommentsBehavior::Strict,
                 namespace_prefix: NamespacePrefix::Significant,
                 canonicalize_first: false,
             })

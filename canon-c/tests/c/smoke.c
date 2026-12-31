@@ -19,6 +19,8 @@
  *                          "yaml-mapping-sequence"], patch_apply
  *                          ["json-all-operations"], merge_apply["yaml-merge"]
  *   html                   html_canon["simple-p"]
+ *   toml                   toml_canonical["tables"] (canonical form and
+ *                          digest)
  */
 
 #include "canon.h"
@@ -252,6 +254,16 @@ int main(void) {
     expect_ok_str(canon_canonical_digest("yaml", input, strlen(input)),
                   "b2705c736611aa4e1c64c0d35a2ea9bc8d811d37aa000307a0db22e77fa093d2",
                   "yaml canonical digest");
+  }
+
+  /* -- TOML canonical form and digest ----------------------------------- */
+  {
+    const char *input = "b = 2\na = 1\n";
+    expect_ok_str(canon_canonical_form("toml", input, strlen(input)),
+                  "a = 1\nb = 2\n", "toml canonical form");
+    expect_ok_str(canon_canonical_digest("toml", input, strlen(input)),
+                  "fe9c2dadb34bee2ae03fc8fe25e26c64ce2f572a53a127db5d6e73899b64fc11",
+                  "toml canonical digest");
   }
 
   /* -- HTML canonical form and digest ----------------------------------- */
@@ -505,7 +517,7 @@ int main(void) {
     CHECK(canon_last_error() == NULL);
 
     /* Unsupported format and unknown profile. */
-    result = canon_canonical_form("toml", "x", 1);
+    result = canon_canonical_form("ini", "x", 1);
     expect_error(result, CANON_ERROR_UNSUPPORTED, "unsupported format");
     error_text = canon_last_error();
     CHECK(error_text != NULL);

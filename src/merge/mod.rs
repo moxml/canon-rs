@@ -247,11 +247,11 @@ pub struct MergeResult {
 /// Structurally merges `base`, `ours` and `theirs` in `format` with the
 /// default [`MergeOptions`].
 ///
-/// JSON and YAML are merged over the data model (RFC 6901 pointers,
-/// canonical equality per format). XML and HTML are merged over the
-/// element/attribute/text tree model (selector paths, identity-attribute
-/// element alignment, expanded-name equality — see the [`xml`]
-/// module). [`Format::String`] is refused with
+/// JSON, YAML and TOML are merged over the data model (RFC 6901
+/// pointers, canonical equality per format). XML and HTML are merged
+/// over the element/attribute/text tree model (selector paths,
+/// identity-attribute element alignment, expanded-name equality — see
+/// the [`xml`] module). [`Format::String`] is refused with
 /// [`Error::UnsupportedMergeFormat`].
 ///
 /// # Errors
@@ -279,7 +279,7 @@ pub fn merge_with_options(
     options: &MergeOptions,
 ) -> Result<MergeResult> {
     match format {
-        Format::Json | Format::Yaml => merge_tree(format, base, ours, theirs),
+        Format::Json | Format::Yaml | Format::Toml => merge_tree(format, base, ours, theirs),
         Format::Xml | Format::Html | Format::Html4 | Format::Html5 => {
             xml::merge_documents(format, base, ours, theirs, options)
         }
@@ -317,11 +317,12 @@ fn merge_tree(format: Format, base: &str, ours: &str, theirs: &str) -> Result<Me
 
 /// Canonical-form output for the merged value: RFC 8785 JCS for JSON
 /// (matching `canonical_form(Format::Json, ..)`), canonical key-sorted
-/// YAML for YAML.
+/// YAML for YAML, canonical TOML for TOML.
 fn render_canonical(data: &PatchValue, fmt: TreeFormat) -> Result<String> {
     match fmt {
         TreeFormat::Json => crate::json::jcs_serialize(&data.to_json_value()),
         TreeFormat::Yaml => data.render_yaml(),
+        TreeFormat::Toml => data.render_toml(),
     }
 }
 
