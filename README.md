@@ -11,7 +11,11 @@ N-Quads, digest, equivalence and diff for N-Quads datasets, JSON-LD 1.1
 expansion to an RDF dataset with RDFC-1.0 canonicalization (offline static
 context loader, hazard limits, CBOR-LD 1.0 tracking hook), plus
 multi-document stream canonicalization for YAML multi-document streams
-and JSON Lines. It is a standalone
+and JSON Lines, plus the agent-payload canonicalization helpers
+(`canon_rs::agent_payload`: strict RFC 8785 JCS preimages and digests,
+RFC 7638 JWK thumbprints, RFC 7515 JWS signing inputs and deterministic
+CBOR claim digests for A2A, MCP/VERNOT, SCITT, x402 and C2PA payloads).
+It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
 bindings live in their own repositories: [canon](https://github.com/moxml/canon)
 (Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
@@ -1009,6 +1013,47 @@ map-key ordering boundary cases, a tag, the canonical `f97e00` NaN,
 indefinite-length and non-preferred encodings that normalize, and a
 non-preferred integer (`1817` -> `17`). `tests/conformance.rs` asserts
 the Rust surface against every row.
+
+### Agent-payload canonicalization (JCS, JWS and deterministic CBOR)
+
+`canon_rs::agent_payload` bundles the signing preimages agent-interop
+protocols require (moxml/canon#480): strict RFC 8785 JCS preimages and
+digests, RFC 7638 SHA-256 JWK thumbprints, RFC 7515 Section 5.1 JWS signing
+inputs and RFC 8949 Section 4.2.1 deterministic CBOR digests (wrapping the
+`canon_rs::cbor` surface):
+
+```rust
+use canon_rs::agent_payload;
+
+let preimage = agent_payload::jcs_preimage(r#"{"url":"https://a.example","name":"A"}"#)?;
+assert_eq!(preimage, r#"{"name":"A","url":"https://a.example"}"#);
+let digest = agent_payload::digest(r#"{"url":"https://a.example","name":"A"}"#)?;
+
+// Non-I-JSON input is refused: non-finite numbers, lone surrogates,
+// duplicate keys, invalid UTF-8 and integers beyond 2^53.
+assert!(agent_payload::jcs_preimage_bytes(b"{\"k\":\"\xff\"}").is_err());
+
+let signing_input = agent_payload::jws_signing_input(
+    r#"{"alg":"ES256","typ":"JOSE"}"#,
+    r#"{"b":1,"a":2}"#,
+)?;
+assert_eq!(signing_input, "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UifQ.eyJhIjoyLCJiIjoxfQ");
+
+let thumbprint = agent_payload::jwk_thumbprint(rsa_jwk_json)?;
+let cbor_digest = agent_payload::cbor_digest(&claim_bytes)?;
+```
+
+Surface: `jcs_preimage`, `jcs_preimage_bytes`, `digest`,
+`cbor_canonical_form`, `cbor_digest`, `jws_signing_input`,
+`jws_signing_input_bytes`, `jwk_thumbprint`, `jwk_thumbprint_preimage` and
+`base64url` (RFC 7515 §2, no padding). The shared conformance corpus is
+`tests/fixtures/agent_payload/vectors.json` (byte-identical to the Ruby
+canon gem's `spec/fixtures/agent_payload/vectors.json`; see `PROVENANCE.md`
+beside it): RFC 8785 vectors and refusals, RFC 7638 thumbprints, synthetic
+A2A/VERNOT/x402/SCITT payloads, JWS signing inputs and COSE/C2PA-style
+deterministic CBOR claims. `tests/agent_payload.rs` drives every vector;
+the Ruby recipes live in canon's
+`docs/_references/agent-payload-canonicalization.adoc`.
 
 ### RDF Dataset Canonicalization 1.0 (RDFC-1.0)
 

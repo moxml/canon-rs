@@ -94,6 +94,7 @@
 //! tracking hook for the W3C CBOR-LD 1.0 specification (expected Q1
 //! 2027).
 
+pub mod agent_payload;
 pub mod cbor;
 mod compare;
 mod error;
