@@ -149,7 +149,9 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::YamlParse(_) => CanonStatus::Parse,
         // Streaming I/O failures never cross the C ABI (it has no
         // streaming entry point); the arm keeps the match exhaustive.
-        Error::Io(_) => CanonStatus::InvalidArgument,
+        // The semantic tree diff node-count guard is a caller
+        // configuration limit, not a parse failure.
+        Error::Io(_) | Error::SizeLimitExceeded { .. } => CanonStatus::InvalidArgument,
     }
 }
 
