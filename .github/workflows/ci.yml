@@ -101,11 +101,12 @@ jobs:
   # The cross-runtime canonical identity gate (moxml/canon-rs#6): the
   # reusable identity workflow. The released Ruby canon gem re-derives
   # every corpus section, the Rust crate (vendored engines) asserts the
-  # same corpus, and the TypeScript wasm bundle is driven through it as
-  # well; the Python leg turns on with canon-py's first release.
+  # same corpus, and the TypeScript wasm bundle and the Python bindings
+  # (moxml-canon on PyPI) are driven through it as well.
   identity:
     name: Cross-runtime canonical identity
     uses: ./.github/workflows/identity.yml
     with:
       canon_rs_ref: ${{ github.sha }}
       with_typescript: true
+      with_python: true
