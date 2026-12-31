@@ -1,6 +1,6 @@
 [package]
 name = "canon-rs"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 rust-version = "1.85"
 description = "Canonicalization and equivalence for XML, JSON, and YAML — the Rust runtime of the canon contract (canonical forms, canonical digests, semantic comparison)"
