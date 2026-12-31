@@ -52,6 +52,15 @@ pub enum Error {
     /// A CBOR value model could not be deterministically encoded
     /// (reserved simple value `24..=31`).
     CborEncode(String),
+    /// Malformed N-Quads input: a grammar violation, an invalid escape,
+    /// a non-absolute IRI, a blank node label outside the N-Quads
+    /// productions, an unterminated literal or IRI, or unexpected
+    /// content after the statement terminator.
+    NQuadsParse(String),
+    /// RDFC-1.0 canonicalization refused the dataset: the Hash
+    /// N-Degree Quads work budget was exhausted (dataset poisoning
+    /// defense) or an internal invariant failed.
+    Rdfc(String),
     /// An I/O error from the reader or writer of a streaming call
     /// ([`crate::digest_io`] / [`crate::canonicalize_io`]).
     Io(String),
@@ -87,9 +96,11 @@ pub enum Error {
     },
     /// A configured size limit was exceeded (Ruby
     /// `Canon::SizeLimitExceededError`): the semantic tree diff's
-    /// `max_node_count` guard.
+    /// `max_node_count` guard, or a format hazard limit (`cbor_depth`,
+    /// `cbor_nodes`, `rdfc_quads`, `rdfc_depth`).
     SizeLimitExceeded {
-        /// Limit kind (`node_count`).
+        /// Limit kind (`node_count`, `cbor_depth`, `cbor_nodes`,
+        /// `rdfc_quads`, `rdfc_depth`).
         kind: String,
         /// Actual observed size.
         actual: usize,
@@ -142,6 +153,8 @@ impl fmt::Display for Error {
                 write!(f, "CBOR not deterministically encoded: {message}")
             }
             Error::CborEncode(message) => write!(f, "CBOR encode error: {message}"),
+            Error::NQuadsParse(message) => write!(f, "N-Quads parse error: {message}"),
+            Error::Rdfc(message) => write!(f, "RDFC-1.0 error: {message}"),
             Error::Io(message) => write!(f, "I/O error: {message}"),
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
             Error::UnsupportedPatchFormat(format) => {

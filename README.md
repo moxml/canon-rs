@@ -4,9 +4,10 @@
 contract: canonical forms, canonical SHA-256 digests, and
 canonical-equivalence comparison with structured differences for XML, JSON,
 YAML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
-MOVE operations) — byte-identical to the Ruby `canon` gem — and RFC 8949
+MOVE operations) — byte-identical to the Ruby `canon` gem — RFC 8949
 Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
-diff). It is a standalone
+diff), and W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
+N-Quads, digest, equivalence and diff for N-Quads datasets. It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
 bindings live in their own repositories: [canon](https://github.com/moxml/canon)
 (Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
@@ -118,6 +119,13 @@ equivalence (`cbor_equivalent`) and diff (`cbor_diff`) are byte-slice
 functions on the `canon_rs::cbor` module — see "Deterministic CBOR"
 below.
 
+N-Quads is a text format outside the XML/JSON/YAML/HTML `Format` surface
+and also has no `Format` variant: RDFC-1.0 canonicalization
+(`rdfc_canonicalize`), digest (`rdfc_canonical_digest`), dataset
+equivalence (`rdfc_equivalent`) and diff (`rdfc_diff`) are functions on
+the `canon_rs::rdfc` module — see "RDF Dataset Canonicalization 1.0
+(RDFC-1.0)" below.
+
 `ruby_canonical_form(format, content)` / `ruby_canonical_digest(format, content)`
 expose exact `Canon.format` / `Canon.digest` parity for all three formats.
 Note that Ruby's JSON formatter (`JSON.pretty_generate` over key-sorted data)
@@ -205,6 +213,10 @@ a time):
 | `cbor_canonical_digest(input: Uint8Array): string` | SHA-256 hex of the canonical CBOR bytes |
 | `cbor_equivalent(first: Uint8Array, second: Uint8Array): boolean` | CBOR data-model equivalence |
 | `cbor_diff(first: Uint8Array, second: Uint8Array): string` | CBOR diff as JSON text (`equivalent`, `differences`) |
+| `rdfc_canonicalize(input: string): string` | W3C RDFC-1.0 canonical N-Quads |
+| `rdfc_canonical_digest(input: string): string` | SHA-256 hex of the canonical N-Quads |
+| `rdfc_equivalent(first: string, second: string): boolean` | RDF dataset isomorphism (canonical-form equality) |
+| `rdfc_diff(first: string, second: string): string` | Dataset diff as JSON text (`equivalent`, `differences`) |
 
 YAML is refused in the bundle (`DigestStream` / `CanonicalStream` with
 `"yaml"` throw the same `yaml is not available in the wasm bundle` JS
@@ -753,6 +765,160 @@ Test vectors in `tests/cbor.rs` are transcribed from RFC 8949 Appendix A
 (`tests/fixtures/conformance.json`) is not extended for CBOR because the
 released Ruby canon gem has no CBOR surface yet.
 
+### RDF Dataset Canonicalization 1.0 (RDFC-1.0)
+
+[RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/rdf-canon/)
+(W3C Recommendation, 2024; formerly URDNA2015) defines a canonical form
+for RDF datasets: N-Quads with deterministically relabeled blank nodes
+(`_:c14n0`, `_:c14n1`, ...), sorted into code point order. N-Quads has no
+`Format` variant; the surface is the `canon_rs::rdfc` module and four
+crate-root functions:
+
+```rust
+use canon_rs::rdfc::{self, Dataset, NQuads, RdfcOptions};
+use canon_rs::{
+    rdfc_canonical_digest, rdfc_canonicalize, rdfc_diff, rdfc_equivalent,
+};
+
+// W3C RDFC-1.0 Recommendation, Section 4.4.2 Example 2 (unique hashes):
+// _:e0 and _:e1 have distinct first-degree hashes, so e0 -> c14n0 and
+// e1 -> c14n1.
+let input = "\
+<http://example.com/#p> <http://example.com/#q> _:e0 .
+<http://example.com/#p> <http://example.com/#r> _:e1 .
+_:e0 <http://example.com/#s> <http://example.com/#u> .
+_:e1 <http://example.com/#t> <http://example.com/#u> .
+";
+let canonical = rdfc_canonicalize(input)?;
+assert_eq!(
+    canonical,
+    "\
+<http://example.com/#p> <http://example.com/#q> _:c14n0 .
+<http://example.com/#p> <http://example.com/#r> _:c14n1 .
+_:c14n0 <http://example.com/#s> <http://example.com/#u> .
+_:c14n1 <http://example.com/#t> <http://example.com/#u> .
+"
+);
+
+// SHA-256 hex of the canonical N-Quads bytes.
+let digest = rdfc_canonical_digest(input)?;
+assert_eq!(digest.len(), 64);
+
+// Dataset isomorphism: blank node labels are arbitrary.
+let renamed = "\
+_:x <http://example.com/#s> <http://example.com/#u> .
+_:y <http://example.com/#t> <http://example.com/#u> .
+<http://example.com/#p> <http://example.com/#r> _:y .
+<http://example.com/#p> <http://example.com/#q> _:x .
+";
+assert!(rdfc_equivalent(input, renamed)?);
+assert_eq!(rdfc_canonicalize(renamed)?, canonical);
+
+// Structured diff by graph/statement over the canonical datasets.
+let diff = rdfc_diff("<urn:s> <urn:p> \"a\" .\n", "<urn:s> <urn:p> \"b\" .\n")?;
+assert!(!diff.equivalent);
+assert_eq!(diff.differences[0].kind.as_str(), "missing_quad");
+assert_eq!(diff.differences[0].statement, "<urn:s> <urn:p> \"a\" .");
+
+// Issued identifiers map (input label -> canonical label).
+let result = rdfc::canonicalize_with_identifiers(input, &RdfcOptions::default())?;
+assert_eq!(result.issued_identifiers.get("e0").map(String::as_str), Some("c14n0"));
+
+// Strict parser / dataset types.
+let dataset: Dataset = NQuads::parse(input)?;
+assert_eq!(dataset.len(), 4);
+```
+
+Surface: `rdfc::canonicalize` (alias `rdfc_canonicalize`),
+`rdfc::canonicalize_with`, `rdfc::canonicalize_with_identifiers`,
+`rdfc::canonical_digest` (`rdfc_canonical_digest`), `rdfc::equivalent`
+(`rdfc_equivalent`), `rdfc::diff` (`rdfc_diff`), `rdfc::NQuads`,
+`rdfc::Dataset`, `rdfc::Quad`, `rdfc::Term`, `rdfc::Literal`,
+`rdfc::RdfcOptions`, `rdfc::RdfcCanonicalization`,
+`rdfc::RdfcDiffResult`, `rdfc::RdfcDifference` and
+`rdfc::RdfcDifferenceKind` (the options and diff types are re-exported at
+the crate root). The wasm face exports `rdfc_canonicalize`,
+`rdfc_canonical_digest`, `rdfc_equivalent` and `rdfc_diff` (JSON text);
+the C ABI exports `canon_rdfc_canonicalize`, `canon_rdfc_canonical_digest`,
+`canon_rdfc_equivalent` and `canon_rdfc_diff`.
+
+**Algorithm** (RDFC-1.0 Section 4, SHA-256):
+
+* **Canonicalization state** — the blank node to quads map (each blank
+  node's mention set) and the canonical issuer (prefix `c14n`).
+* **First-degree hashes** (Section 4.6) — each mention set is serialized
+  in canonical N-Quads form with the reference node replaced by `_:a` and
+  every other blank node by `_:z`, sorted into code point order,
+  concatenated and hashed.
+* **Unique first-degree hashes** — blank nodes with a unique hash receive
+  canonical identifiers in code point order of the hash.
+* **N-degree refinement** (Section 4.8) — for each shared first-degree
+  hash, related hashes (Section 4.7: position, predicate and the
+  canonical, temporary or first-degree identifier) group the related
+  blank nodes; every permutation of each related group is explored with
+  a temporary issuer (prefix `b`), recursing into newly reached nodes,
+  keeping the shortest then code point least gossip path. Results are
+  sorted by N-degree hash and their temporary issuers are composed into
+  the canonical issuer.
+* **Serialization** (Section 5, Appendix A) — relabel the dataset,
+  serialize each quad in canonical N-Quads form (`ECHAR` for
+  `BS HT LF FF CR " \`, uppercase `UCHAR` for `U+0000..=U+0007`,
+  `U+000B`, `U+000E..=U+001F`, `U+007F`, `U+FFFE`/`U+FFFF`; native
+  characters elsewhere; `xsd:string` datatype omitted; `IRIREF`
+  forbidden characters as `UCHAR`), sort the statements into code point
+  order and concatenate (each ends with ` .\n`).
+
+**Strict N-Quads parser**: IRIs (`<...>`, absolute scheme required),
+literals with `ECHAR`/`UCHAR` escapes and optional `@langtag` (datatype
+`rdf:langString`) or `^^<datatype>` (default `xsd:string`), blank node
+labels per the Turtle `BLANK_NODE_LABEL` productions, optional graph
+label, `#` comments, `LF`/`CR`/`CRLF` line endings, one statement per
+line. Identical quads are deduplicated (RDF datasets are sets; a plain
+literal and an explicit `xsd:string` literal are the same term, as are
+escaped and native spellings). Malformed input returns
+`Error::NQuadsParse` with a line and column.
+
+**Scope**: literal lexical forms are preserved exactly (RDF 1.1 literal
+term equality is lexical, so `"01"^^xsd:integer` and `"1"^^xsd:integer`
+are distinct); IRIs and datatypes are untouched; language tags are
+preserved as written (RDFC-1.0 leaves `xx-YY` vs `xx-yy` case folding to
+the user community). Out of scope: JSON-LD expansion to an RDF dataset
+(a separate stretch issue), alternative hash algorithms (the W3C
+`test075` is marked `SHA384` and is skipped), generalized RDF and
+RDF-star triple terms.
+
+**Equivalence and diff**: two datasets are equivalent exactly when their
+canonical N-Quads are identical, so `rdfc_equivalent` agrees with
+`rdfc_canonicalize`. `rdfc_diff` compares the canonical datasets
+statement by statement and reports `missing_quad` (only in the first) and
+`extra_quad` (only in the second) with `graph` (`""` for the default
+graph, otherwise the canonical graph term), `statement` (the canonical
+N-Quads statement without the trailing newline) and `message`, sorted by
+`(graph, statement)`.
+
+**Hazard limits**: more than `rdfc::MAX_QUADS` (1,000,000) distinct quads
+→ `Error::SizeLimitExceeded` (`kind: "rdfc_quads"`); Hash N-Degree Quads
+recursion deeper than `rdfc::MAX_RECURSION_DEPTH` (512) →
+`Error::SizeLimitExceeded` (`kind: "rdfc_depth"`); the number of Hash
+N-Degree Quads calls is capped (dataset poisoning defense, Section 7.1)
+at the cube of the number of blank nodes sharing a first-degree hash by
+default (`RdfcOptions::max_deep_iterations`, the W3C suite's "high"
+complexity tier, rdf-canonize's `maxWorkFactor = 3`) → `Error::Rdfc`.
+The W3C poison-clique negative test is refused; all 63 SHA-256 eval
+tests, 20 issued-identifiers-map tests and the spec examples pass.
+
+**Idempotence**: `canonicalize(canonicalize(x)) == canonicalize(x)` for
+every valid N-Quads document `x`, and `equivalent(a, b)` implies
+`canonicalize(a) == canonicalize(b)`.
+
+Test vectors: `tests/rdfc.rs` drives the vendored W3C RDFC-1.0 test suite
+in `tests/fixtures/rdfc10/` (upstream `w3c/rdf-canon` commit
+`5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633`, see `PROVENANCE.md` and
+`LICENCE.md`), plus the informative examples of the specification. The
+cross-runtime conformance corpus (`tests/fixtures/conformance.json`) is
+not extended for RDFC because the released Ruby canon gem has no RDFC
+surface yet.
+
 ## Matched YAML subset
 
 Parsing follows Psych/YAML 1.1 plain-scalar resolution for the supported data
@@ -904,6 +1070,8 @@ Exports: `canon_canonical_form`, `canon_canonical_bytes`,
 `canon_ruby_canonical_digest`, `canon_jcs_canonicalize`,
 `canon_cbor_canonical_form`, `canon_cbor_canonical_digest`,
 `canon_cbor_equivalent`, `canon_cbor_diff` (JSON text),
+`canon_rdfc_canonicalize`, `canon_rdfc_canonical_digest`,
+`canon_rdfc_equivalent`, `canon_rdfc_diff` (JSON text),
 `canon_equivalent`, `canon_diff` (JSON text), `canon_merge` (JSON text:
 `merged`, `clean`, `conflicts`), `canon_patch_generate`,
 `canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate` —
