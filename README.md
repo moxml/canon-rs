@@ -761,9 +761,17 @@ for every valid CBOR `x`; the canonical bytes are accepted by
 `parse_strict` and reproduced byte-for-byte by `encode_deterministic`.
 
 Test vectors in `tests/cbor.rs` are transcribed from RFC 8949 Appendix A
-(Table 6); the cross-runtime conformance corpus
-(`tests/fixtures/conformance.json`) is not extended for CBOR because the
-released Ruby canon gem has no CBOR surface yet.
+(Table 6). The cross-runtime identity corpus carries a `cbor_canonical`
+section re-derived from the released Ruby canon gem
+(`scripts/cross_runtime_identity.rb`): JSON has no byte strings, so each
+row encodes its CBOR bytes explicitly as lowercase hex — `input_hex`,
+`canonical_hex`, and `digest` (the SHA-256 hex of the canonical bytes).
+Rows cover Appendix A fixed points (integers, text and byte strings,
+arrays, maps, floats including `-0.0` and NaN), RFC 8949 Section 4.2.1
+map-key ordering boundary cases, a tag, the canonical `f97e00` NaN,
+indefinite-length and non-preferred encodings that normalize, and a
+non-preferred integer (`1817` -> `17`). `tests/conformance.rs` asserts
+the Rust surface against every row.
 
 ### RDF Dataset Canonicalization 1.0 (RDFC-1.0)
 
@@ -915,9 +923,16 @@ Test vectors: `tests/rdfc.rs` drives the vendored W3C RDFC-1.0 test suite
 in `tests/fixtures/rdfc10/` (upstream `w3c/rdf-canon` commit
 `5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633`, see `PROVENANCE.md` and
 `LICENCE.md`), plus the informative examples of the specification. The
-cross-runtime conformance corpus (`tests/fixtures/conformance.json`) is
-not extended for RDFC because the released Ruby canon gem has no RDFC
-surface yet.
+cross-runtime identity corpus carries an `rdfc_canonical` section
+re-derived from the released Ruby canon gem
+(`scripts/cross_runtime_identity.rb`): rows carry UTF-8 N-Quads `input`,
+canonical N-Quads `canonical` and the SHA-256 hex `digest` of the
+canonical bytes, drawn from the vendored W3C suite (blank-node
+relabeling, diamond, double circle, N-degree, `@list`, named graphs,
+sorted output, duplicate removal) plus canonical-N-Quads literal and
+IRI escaping examples. The W3C poison-clique negative test (`test074`)
+is an `error: true` row both runtimes must refuse. `tests/conformance.rs`
+asserts the Rust surface against every row.
 
 ## Matched YAML subset
 
@@ -1129,7 +1144,9 @@ files and a `conformance.json` corpus generated from the Ruby gem covering XML
 C14N vectors, JSON JCS vectors and refusals, YAML canonical forms, digest
 stability pins, equivalence outcomes across profiles, structured diff
 outcomes, structured diff outcomes, the Ruby-derived `semantic_diff`
-corpus (operation streams, DiffNodes, matches and statistics), and the
+corpus (operation streams, DiffNodes, matches and statistics), the
+deterministic CBOR (`cbor_canonical`, hex-encoded bytes) and RDFC-1.0
+(`rdfc_canonical`) identity sections, and the
 RFC 6902/7396/5261 patch corpus (`patch_generate`, `patch_apply`,
 `merge_apply`, `merge_generate`). Structural-merge
 semantics, conflict shapes and seeded properties (commutativity of clean

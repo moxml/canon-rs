@@ -426,6 +426,32 @@ corpus.fetch("semantic_diff", {}).each do |name, c|
   end
 end
 
+# Deterministic CBOR (RFC 8949 Section 4.2.1) identity section. JSON
+# has no byte strings, so `input_hex` and `canonical_hex` are lowercase
+# hexadecimal; `digest` is the SHA-256 hex of the canonical bytes.
+corpus.fetch("cbor_canonical", {}).each do |name, c|
+  input = [c.fetch("input_hex")].pack("H*")
+  canonical = Canon::Cbor.canonical_form(input)
+  compare("cbor_canonical/#{name}", c.fetch("canonical_hex"),
+          canonical.unpack1("H*"))
+  compare("cbor_canonical/#{name} digest", c.fetch("digest"),
+          Canon::Cbor.canonical_digest(input))
+end
+
+# RDFC-1.0 identity section: canonical N-Quads and its SHA-256 digest;
+# error rows (the W3C poison-clique negative test) must be refused.
+corpus.fetch("rdfc_canonical", {}).each do |name, c|
+  input = c.fetch("input")
+  if c.key?("error")
+    expect_error("rdfc_canonical/#{name}") { Canon::Rdfc.canonicalize(input) }
+    next
+  end
+  compare("rdfc_canonical/#{name}", c.fetch("canonical"),
+          Canon::Rdfc.canonicalize(input))
+  compare("rdfc_canonical/#{name} digest", c.fetch("digest"),
+          Canon::Rdfc.canonical_digest(input))
+end
+
 if failures.empty?
   puts "cross-runtime identity: OK (Ruby canon reproduces the shared corpus)"
 else
