@@ -519,9 +519,10 @@ fn patch_value_json(value: &crate::PatchValue) -> serde_json::Value {
         PatchValue::Float(number) => serde_json::Number::from_f64(*number)
             .map(Value::Number)
             .unwrap_or(Value::Null),
-        PatchValue::String(text) | PatchValue::Date(text) | PatchValue::Symbol(text) => {
-            Value::String(text.clone())
-        }
+        PatchValue::String(text)
+        | PatchValue::Date(text)
+        | PatchValue::Datetime(text)
+        | PatchValue::Symbol(text) => Value::String(text.clone()),
         PatchValue::Sequence(items) => Value::Array(items.iter().map(patch_value_json).collect()),
         PatchValue::Mapping(entries) => Value::Object(
             entries
