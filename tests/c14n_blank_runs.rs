@@ -41,16 +41,51 @@ fn indentation_between_elements_is_dropped() {
 
 #[test]
 fn blank_run_survives_in_mixed_content() {
-    // Once the element has character data, later blank runs are content.
+    // The first kept child is text: later blank runs are content
+    // (libxml2 areBlanks' first-child-text check).
     assert_eq!(
         canonical_form(Format::Xml, "<r>a <b>x</b> </r>").unwrap(),
         "<r>a <b>x</b> </r>"
     );
     // A leading blank before the first text-bearing sibling is still
-    // indentation (the mixed state begins only after text attaches).
+    // indentation (the first kept child is an element).
     assert_eq!(
         canonical_form(Format::Xml, "<r> <b/> a</r>").unwrap(),
         "<r><b></b> a</r>"
+    );
+}
+
+#[test]
+fn blank_run_after_element_requires_first_or_previous_text() {
+    // libxml2 areBlanks mixed-content checks (leptris/leptris#2605):
+    // text between elements that is neither the element's first kept
+    // child nor the run's preceding sibling does not keep a later run.
+    assert_eq!(
+        canonical_form(Format::Xml, "<a><b/>x<c/>\n</a>").unwrap(),
+        "<a><b></b>x<c></c></a>"
+    );
+    assert_eq!(
+        canonical_form(Format::Xml, "<a><b/>x<c/>\n<d/>\n</a>").unwrap(),
+        "<a><b></b>x<c></c><d></d></a>"
+    );
+    // First kept child is text: later runs survive.
+    assert_eq!(
+        canonical_form(Format::Xml, "<a>x<b/>\n<c/>\n</a>").unwrap(),
+        "<a>x<b></b>\n<c></c>\n</a>"
+    );
+    // Preceding kept sibling is text: the run survives.
+    assert_eq!(
+        canonical_form(Format::Xml, "<a><b/>x\n</a>").unwrap(),
+        "<a><b></b>x\n</a>"
+    );
+    // Comments, PIs and CDATA are not text nodes for the checks.
+    assert_eq!(
+        canonical_form(Format::Xml, "<a><b/>x<!--c-->\n</a>").unwrap(),
+        "<a><b></b>x</a>"
+    );
+    assert_eq!(
+        canonical_form(Format::Xml, "<a><b/><![CDATA[x]]>\n</a>").unwrap(),
+        "<a><b></b>x</a>"
     );
 }
 
