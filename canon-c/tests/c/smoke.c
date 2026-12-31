@@ -360,6 +360,76 @@ int main(void) {
                        "json merge conflict");
   }
 
+  /* -- structural three-way merge (XML and HTML) ------------------------ */
+  {
+    const char *base =
+        "<doc><item xml:id=\"a\" status=\"old\">1</item>"
+        "<item xml:id=\"b\">2</item></doc>";
+    const char *ours =
+        "<doc><item xml:id=\"a\" status=\"new\">1</item>"
+        "<item xml:id=\"b\">2</item></doc>";
+    const char *theirs =
+        "<doc><item xml:id=\"a\" status=\"old\">1</item>"
+        "<item xml:id=\"b\">20</item></doc>";
+    const char *const xml_needles[] = {
+        "\"clean\":true",
+        "\"conflicts\":[]",
+        ("\"merged\":\"<doc><item status=\\\"new\\\" xml:id=\\\"a\\\">1</item>"
+         "<item xml:id=\\\"b\\\">20</item></doc>\""),
+    };
+    result = canon_merge("xml", base, strlen(base), ours, strlen(ours),
+                         theirs, strlen(theirs));
+    expect_ok_contains(result, xml_needles,
+                       sizeof(xml_needles) / sizeof(xml_needles[0]),
+                       "xml merge clean");
+
+    const char *conflict_base = "<doc><a x=\"1\"/></doc>";
+    const char *conflict_ours = "<doc><a x=\"2\"/></doc>";
+    const char *conflict_theirs = "<doc><a x=\"3\"/></doc>";
+    const char *const xml_conflict_needles[] = {
+        "\"clean\":false",
+        "\"path\":\"doc/a/@x\"",
+        "\"reason\":\"value\"",
+        "\"merged\":\"<doc><a x=\\\"2\\\"></a></doc>\"",
+    };
+    result = canon_merge("xml", conflict_base, strlen(conflict_base),
+                         conflict_ours, strlen(conflict_ours), conflict_theirs,
+                         strlen(conflict_theirs));
+    expect_ok_contains(result, xml_conflict_needles,
+                       sizeof(xml_conflict_needles) /
+                           sizeof(xml_conflict_needles[0]),
+                       "xml merge conflict");
+
+    /* canon_merge_options selects a caller-supplied identity attribute. */
+    const char *id_base = "<doc><item id=\"a\">1</item><item id=\"b\">2</item></doc>";
+    const char *id_ours = "<doc><item id=\"b\">2</item><item id=\"a\">1</item></doc>";
+    const char *id_theirs = "<doc><item id=\"a\">10</item><item id=\"b\">2</item></doc>";
+    const char *const id_needles[] = {
+        "\"clean\":true",
+        "\"merged\":\"<doc><item id=\\\"b\\\">2</item><item id=\\\"a\\\">10</item></doc>\"",
+    };
+    result = canon_merge_options("xml", id_base, strlen(id_base), id_ours,
+                                 strlen(id_ours), id_theirs, strlen(id_theirs),
+                                 "id");
+    expect_ok_contains(result, id_needles,
+                       sizeof(id_needles) / sizeof(id_needles[0]),
+                       "xml merge options identity");
+
+    const char *html_base = "<div><p id=\"a\">one</p><p id=\"b\">two</p></div>";
+    const char *html_ours = "<div><p id=\"a\">one</p><p id=\"b\">TWO</p></div>";
+    const char *html_theirs = "<div><p id=\"a\" class=\"x\">one</p><p id=\"b\">two</p></div>";
+    const char *const html_needles[] = {
+        "\"clean\":true",
+        "class=\\\"x\\\"",
+        "TWO",
+    };
+    result = canon_merge("html", html_base, strlen(html_base), html_ours,
+                         strlen(html_ours), html_theirs, strlen(html_theirs));
+    expect_ok_contains(result, html_needles,
+                       sizeof(html_needles) / sizeof(html_needles[0]),
+                       "html merge clean");
+  }
+
   /* -- patch: RFC 6902 generate/apply, RFC 5261 XML, RFC 7396 ----------- */
   {
     const char *from = "{\"a\":1,\"b\":2}";
@@ -492,8 +562,8 @@ int main(void) {
     }
 
     /* Unsupported merge and patch formats. */
-    result = canon_merge("xml", "<r/>", 4, "<r/>", 4, "<r/>", 4);
-    expect_error(result, CANON_ERROR_UNSUPPORTED, "xml merge unsupported");
+    result = canon_merge("string", "a", 1, "b", 1, "c", 1);
+    expect_error(result, CANON_ERROR_UNSUPPORTED, "string merge unsupported");
     result = canon_patch_generate("html", "<p>a</p>", 8, "<p>b</p>", 8);
     expect_error(result, CANON_ERROR_UNSUPPORTED, "html patch unsupported");
 

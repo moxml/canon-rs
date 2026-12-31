@@ -1,15 +1,25 @@
-//! Structural three-way merge (moxml/canon#442).
+//! Structural three-way merge (moxml/canon#442, moxml/canon-rs#41,
+//! moxml/canon#478).
 //!
 //! [`merge`] combines two divergent edits of a common base document at
-//! the data-model level, over RFC 6901 JSON Pointers — not textually,
-//! so reformatting, key reordering and other canonical-equivalent
+//! the data-model level — not textually, so reformatting, key
+//! reordering, attribute reordering and other canonical-equivalent
 //! differences are never conflicts.
 //!
-//! JSON and YAML are implemented over the same data model as the
-//! [`crate::patch`] layer ([`PatchValue`] with canon's canonical
-//! equality per format). XML and HTML have no merge in this slice:
-//! [`merge`] refuses them with [`Error::UnsupportedMergeFormat`]
-//! (follow-up: element/selector merge on the RFC 5261 patch model).
+//! * JSON and YAML are merged over the same data model as the
+//!   [`crate::patch`] layer ([`PatchValue`] with canon's canonical
+//!   equality per format). Paths are RFC 6901 JSON Pointers.
+//! * XML and HTML are merged over the XML/HTML tree model (the
+//!   [`crate::patch::xml`] RFC 5261 model, [`xml`] module). Paths are
+//!   XPath/selector paths (`doc/item[2]/@status`,
+//!   `doc/item[2]/text()[1]`). Elements align by an identity attribute
+//!   (`xml:id` for XML, `id` for HTML, or a caller-supplied attribute
+//!   via [`MergeOptions`]) with a positional fallback, attributes merge
+//!   as an expanded-name-keyed map, and their equality ignores
+//!   formatting, attribute order and namespace-prefix spelling.
+//!
+//! [`Format::String`] has no structural merge and is refused with
+//! [`Error::UnsupportedMergeFormat`].
 //!
 //! # Semantics
 //!
@@ -46,15 +56,20 @@
 //! kept, and every non-conflicting `theirs` change is applied. The
 //! document is always valid and always rendered in the format's
 //! canonical form (`canonical_form` — RFC 8785 JCS for JSON, canonical
-//! key-sorted YAML for YAML).
+//! key-sorted YAML for YAML, C14N 1.1 with comments for XML, the HTML
+//! canonical form for HTML).
 //!
-//! Conflicts are reported in ascending RFC 6901 pointer order. The
+//! Conflicts are reported in ascending path order (RFC 6901 pointer
+//! order for JSON/YAML, selector-path order for XML/HTML). The
 //! detection itself is symmetric: swapping `ours` and `theirs` yields
 //! the same conflict paths and reasons (with the `ours`/`theirs` values
 //! swapped). A conflict inside a sequence element carries the aligned
 //! element's position in the base sequence as its index token; a
 //! sequence-region conflict addresses the sequence itself and carries
-//! the conflicting base/ours/theirs slices as sequences.
+//! the conflicting base/ours/theirs slices as sequences. For XML/HTML
+//! the conflict values are strings (attribute values, text content,
+//! serialized elements) and XPath/selector paths (`doc/item[2]/@id`);
+//! see the [`xml`] module for the full grammar.
 //!
 //! # Example
 //!
@@ -76,6 +91,17 @@
 //! assert_eq!(conflict.path, "/a");
 //! assert_eq!(conflict.reason, ConflictReason::Value);
 //! assert_eq!(result.merged, r#"{"a":2}"#);
+//!
+//! // XML aligns elements by `xml:id` and merges attributes as a map.
+//! let base = r#"<doc><item xml:id="a" status="old">1</item><item xml:id="b">2</item></doc>"#;
+//! let ours = r#"<doc><item xml:id="a" status="new">1</item><item xml:id="b">2</item></doc>"#;
+//! let theirs = r#"<doc><item xml:id="a" status="old">1</item><item xml:id="b">20</item></doc>"#;
+//! let result = merge::merge(Format::Xml, base, ours, theirs)?;
+//! assert!(result.clean);
+//! assert_eq!(
+//!     result.merged,
+//!     r#"<doc><item status="new" xml:id="a">1</item><item xml:id="b">20</item></doc>"#
+//! );
 //! # Ok::<(), canon_rs::Error>(())
 //! ```
 
@@ -89,12 +115,48 @@ use crate::patch::{
     TreeFormat,
 };
 
+mod xml;
+
 /// Arrays whose base × side cell count exceeds this budget skip the
 /// LCS alignment and are merged as one whole-array region (the same
 /// guard the patch generator uses): a whole-array edit from one side
 /// applies, and differing whole-array edits from both sides conflict.
 /// The budget is measured per side: `base.len() * side.len()`.
 pub const ARRAY_MERGE_CELL_BUDGET: usize = 4_000_000;
+
+/// Options controlling the structural three-way merge.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MergeOptions {
+    /// The element identity attribute used to align element children
+    /// for XML and HTML (the `match_by`-style identity key of
+    /// moxml/canon#443).
+    ///
+    /// * `None` (the default) selects the format default: `xml:id` for
+    ///   XML, `id` for HTML.
+    /// * `Some(name)` uses `name`: a bare local name (`"id"` matches the
+    ///   no-namespace attribute), a prefix-qualified name (`"xml:id"`
+    ///   resolves the `xml` prefix; other prefixes match by lexical
+    ///   qualified name), or Clark notation (`"{urn:x}id"` matches the
+    ///   expanded name).
+    /// * `Some("")` disables identity alignment; children align by
+    ///   canonical-subtree equality and position only.
+    ///
+    /// An element carrying the identity attribute matches its
+    /// counterpart on another side by expanded element name and
+    /// identity value even when its content changed or it moved among
+    /// its siblings.
+    pub identity_attribute: Option<String>,
+}
+
+impl MergeOptions {
+    /// Options with a caller-supplied identity attribute name.
+    #[must_use]
+    pub fn with_identity_attribute(name: impl Into<String>) -> Self {
+        MergeOptions {
+            identity_attribute: Some(name.into()),
+        }
+    }
+}
 
 /// Why two edits of the same pointer conflicted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,20 +204,25 @@ impl fmt::Display for ConflictReason {
 /// One conflict reported by [`merge`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conflict {
-    /// RFC 6901 pointer of the conflicting location (empty for the
-    /// document root). A sequence region conflict addresses the
-    /// sequence; a conflict inside a sequence element carries the
-    /// element's position in the base sequence as its index token.
+    /// Location of the conflicting edit. RFC 6901 JSON Pointer for
+    /// JSON/YAML (empty for the document root); an XPath/selector path
+    /// for XML/HTML (`doc/item[2]/@status`, `doc/a/text()[1]`; see the
+    /// [`xml`] module for the grammar). A sequence region conflict
+    /// addresses the sequence; a conflict inside a sequence element
+    /// carries the element's position in the base sequence as its
+    /// index token (or positional predicate).
     pub path: String,
     /// The base value, or `None` where the key does not exist in base
     /// (an add/add conflict) — or, for a sequence region conflict, the
-    /// conflicting base slice as a sequence.
+    /// conflicting base slice as a sequence. For XML/HTML values are
+    /// strings: attribute values, text/comment content, or serialized
+    /// elements (sequence-region slices are sequences of those).
     pub base: Option<PatchValue>,
-    /// Our value (`None` where ours deleted the key), or the
+    /// Our value (`None` where ours deleted the key or element), or the
     /// conflicting ours slice for a sequence region conflict.
     pub ours: Option<PatchValue>,
-    /// Their value (`None` where theirs deleted the key), or the
-    /// conflicting theirs slice for a sequence region conflict.
+    /// Their value (`None` where theirs deleted the key or element), or
+    /// the conflicting theirs slice for a sequence region conflict.
     pub theirs: Option<PatchValue>,
     /// Why the edits conflict.
     pub reason: ConflictReason,
@@ -166,21 +233,25 @@ pub struct Conflict {
 pub struct MergeResult {
     /// The merged document in the format's canonical form
     /// (`canonical_form`): RFC 8785 JCS for JSON, canonical key-sorted
-    /// YAML for YAML. On a conflicted merge this is the best-effort
-    /// document (ours wins at each conflict; every non-conflicting
-    /// theirs change is applied).
+    /// YAML for YAML, C14N 1.1 with comments for XML, the HTML
+    /// canonical form for HTML. On a conflicted merge this is the
+    /// best-effort document (ours wins at each conflict; every
+    /// non-conflicting theirs change is applied).
     pub merged: String,
-    /// Conflicts in ascending RFC 6901 pointer order; empty when
-    /// `clean`.
+    /// Conflicts in ascending path order; empty when `clean`.
     pub conflicts: Vec<Conflict>,
     /// `true` when the merge had no conflicts.
     pub clean: bool,
 }
 
-/// Structurally merges `base`, `ours` and `theirs` in `format`.
+/// Structurally merges `base`, `ours` and `theirs` in `format` with the
+/// default [`MergeOptions`].
 ///
 /// JSON and YAML are merged over the data model (RFC 6901 pointers,
-/// canonical equality per format); XML and HTML are refused with
+/// canonical equality per format). XML and HTML are merged over the
+/// element/attribute/text tree model (selector paths, identity-attribute
+/// element alignment, expanded-name equality — see the [`xml`]
+/// module). [`Format::String`] is refused with
 /// [`Error::UnsupportedMergeFormat`].
 ///
 /// # Errors
@@ -188,12 +259,36 @@ pub struct MergeResult {
 /// Returns parse errors for malformed inputs,
 /// [`Error::UnsupportedMergeFormat`] for formats without a merge,
 /// [`Error::PatchUnrepresentable`] for a YAML mapping whose keys share
-/// a pointer spelling, and rendering errors (JCS refusals for JSON).
+/// a pointer spelling, and rendering errors (JCS refusals for JSON,
+/// C14N refusals for XML).
 pub fn merge(format: Format, base: &str, ours: &str, theirs: &str) -> Result<MergeResult> {
-    let fmt = match format {
-        Format::Json | Format::Yaml => tree_format(format)?,
-        other => return Err(Error::UnsupportedMergeFormat(other)),
-    };
+    merge_with_options(format, base, ours, theirs, &MergeOptions::default())
+}
+
+/// Structurally merges `base`, `ours` and `theirs` in `format` under
+/// explicit [`MergeOptions`].
+///
+/// # Errors
+///
+/// As [`merge`].
+pub fn merge_with_options(
+    format: Format,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    options: &MergeOptions,
+) -> Result<MergeResult> {
+    match format {
+        Format::Json | Format::Yaml => merge_tree(format, base, ours, theirs),
+        Format::Xml | Format::Html | Format::Html4 | Format::Html5 => {
+            xml::merge_documents(format, base, ours, theirs, options)
+        }
+        other => Err(Error::UnsupportedMergeFormat(other)),
+    }
+}
+
+fn merge_tree(format: Format, base: &str, ours: &str, theirs: &str) -> Result<MergeResult> {
+    let fmt = tree_format(format)?;
     let base_value = parse_document(base, fmt)?;
     let ours_value = parse_document(ours, fmt)?;
     let theirs_value = parse_document(theirs, fmt)?;
@@ -406,12 +501,6 @@ struct Hunk {
     start: usize,
     end: usize,
     items: Vec<PatchValue>,
-}
-
-impl Hunk {
-    fn is_insertion(&self) -> bool {
-        self.start == self.end
-    }
 }
 
 /// The final contribution of a resolved region to the merged sequence.
@@ -720,11 +809,24 @@ fn hunks_equal(left: &Hunk, right: &Hunk, fmt: TreeFormat) -> Result<bool> {
 ///   it (at a boundary the insertion composes before or after);
 /// * two insertions overlap only at the same base position.
 fn hunks_overlap(left: &Hunk, right: &Hunk) -> bool {
-    match (left.is_insertion(), right.is_insertion()) {
-        (false, false) => left.start < right.end && right.start < left.end,
-        (true, false) => right.start < left.start && left.start < right.end,
-        (false, true) => left.start < right.start && right.start < left.end,
-        (true, true) => left.start == right.start,
+    ranges_overlap(left.start, left.end, right.start, right.end)
+}
+
+/// The hunk-overlap rule on base ranges `[start, end)` (shared by the
+/// tree and XML/HTML sequence merges).
+fn ranges_overlap(
+    left_start: usize,
+    left_end: usize,
+    right_start: usize,
+    right_end: usize,
+) -> bool {
+    let left_insertion = left_start == left_end;
+    let right_insertion = right_start == right_end;
+    match (left_insertion, right_insertion) {
+        (false, false) => left_start < right_end && right_start < left_end,
+        (true, false) => right_start < left_start && left_start < right_end,
+        (false, true) => left_start < right_start && right_start < left_end,
+        (true, true) => left_start == right_start,
     }
 }
 

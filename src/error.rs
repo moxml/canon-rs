@@ -68,8 +68,9 @@ pub enum Error {
     UnsupportedFormat(String),
     /// A format without a patch layer was requested.
     UnsupportedPatchFormat(Format),
-    /// A format without a structural merge was requested (moxml/canon#442:
-    /// JSON and YAML are implemented; XML and HTML are follow-ups).
+    /// A format without a structural merge was requested (moxml/canon#442,
+    /// moxml/canon-rs#41: JSON, YAML, XML and HTML merge; `string` is
+    /// comparison-only).
     UnsupportedMergeFormat(Format),
     /// A patch operation failed (Ruby `Canon::PatchError`): a pointer
     /// that does not resolve, an index out of range, a failed `test`

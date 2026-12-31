@@ -13,4 +13,7 @@ mod formatter;
 
 pub use compare::{compare_with, compare_with_options};
 pub use formatter::canonical_form;
-pub(crate) use formatter::parse_html_document;
+pub(crate) use formatter::{
+    is_xhtml_input, parse_html_document, BLOCK_ELEMENTS as HTML_BLOCK_ELEMENTS,
+    WHITESPACE_SENSITIVE_ELEMENTS as HTML_WHITESPACE_SENSITIVE_ELEMENTS,
+};

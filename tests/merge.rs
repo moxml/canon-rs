@@ -581,26 +581,18 @@ fn yaml_colliding_pointer_spelling_is_unrepresentable() {
 
 #[test]
 fn unsupported_merge_formats_are_refused() {
-    for format in [
-        Format::Xml,
-        Format::Html,
-        Format::Html4,
-        Format::Html5,
-        Format::String,
-    ] {
-        let error = merge::merge(format, "a", "b", "c").unwrap_err();
-        match error {
-            Error::UnsupportedMergeFormat(refused) => assert_eq!(refused, format),
-            other => panic!("expected UnsupportedMergeFormat, got {other:?}"),
-        }
-        assert!(
-            merge::merge(format, "a", "b", "c")
-                .unwrap_err()
-                .to_string()
-                .contains("Unsupported merge format"),
-            "{format}"
-        );
+    // `string` is comparison-only with no structural merge; XML and HTML
+    // merge over the XML/HTML tree (tests/xml_merge.rs).
+    let format = Format::String;
+    let error = merge::merge(format, "a", "b", "c").unwrap_err();
+    match error {
+        Error::UnsupportedMergeFormat(refused) => assert_eq!(refused, format),
+        other => panic!("expected UnsupportedMergeFormat, got {other:?}"),
     }
+    assert!(merge::merge(format, "a", "b", "c")
+        .unwrap_err()
+        .to_string()
+        .contains("Unsupported merge format"));
 }
 
 #[test]
