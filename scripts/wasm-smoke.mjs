@@ -198,8 +198,8 @@ for (const [name, c] of Object.entries(corpus.semantic_diff ?? {})) {
       c.equivalent,
     );
   }
-  checkJsonText(`${label} operations`, JSON.stringify(result.operations), JSON.stringify(c.operations));
-  checkJsonText(`${label} differences`, JSON.stringify(result.differences), JSON.stringify(c.differences));
+  checkJsonText(`${label} operations`, JSON.stringify(result.operations), c.operations);
+  checkJsonText(`${label} differences`, JSON.stringify(result.differences), c.differences);
   const codeUnitCompare = (left, right) =>
     left < right ? -1 : left > right ? 1 : 0;
   const sorted = (matches) =>
@@ -207,7 +207,7 @@ for (const [name, c] of Object.entries(corpus.semantic_diff ?? {})) {
       const prime = codeUnitCompare(String(left.a), String(right.a));
       return prime !== 0 ? prime : codeUnitCompare(String(left.b), String(right.b));
     });
-  checkJsonText(`${label} matches`, JSON.stringify(sorted(result.matches)), JSON.stringify(c.matches));
+  checkJsonText(`${label} matches`, JSON.stringify(sorted(result.matches)), sorted(c.matches));
   for (const key of [
     "tree1_nodes",
     "tree2_nodes",
