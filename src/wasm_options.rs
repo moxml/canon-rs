@@ -45,8 +45,8 @@ use serde_json::{Map, Value};
 
 use crate::compare::{
     AttributeOrder, AttributeValues, CommentsBehavior, CustomMatchOptions, ElementPosition,
-    JsonMatchOptions, KeyOrderBehavior, NamespacePrefix, Profile, TextBehavior, XmlMatchOptions,
-    YamlMatchOptions,
+    JsonMatchOptions, KeyOrderBehavior, NamespacePrefix, Profile, TextBehavior, TomlMatchOptions,
+    XmlMatchOptions, YamlMatchOptions,
 };
 use crate::{CompareOptions, Format};
 
@@ -145,6 +145,21 @@ fn custom_match_options(
                 }
             }
             Ok(CustomMatchOptions::Yaml(yaml))
+        }
+        Format::Toml => {
+            let mut toml =
+                TomlMatchOptions::from_profile(profile).map_err(|error| error.to_string())?;
+            for (key, value) in overrides {
+                match key.as_str() {
+                    "key_order" => toml.key_order = key_order_option(value)?,
+                    other => {
+                        return Err(format!(
+                            "unknown match option '{other}' for toml (expected key_order)"
+                        ));
+                    }
+                }
+            }
+            Ok(CustomMatchOptions::Toml(toml))
         }
         Format::String => Err("the string format has no match options".to_string()),
     }
