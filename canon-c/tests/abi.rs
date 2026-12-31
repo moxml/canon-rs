@@ -9,13 +9,16 @@ use std::ptr;
 use canon::{
     canon_abi_version, canon_canonical_bytes, canon_canonical_digest, canon_canonical_form,
     canon_cbor_canonical_digest, canon_cbor_canonical_form, canon_cbor_diff, canon_cbor_equivalent,
-    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_last_error, canon_merge,
-    canon_merge_generate, canon_merge_options, canon_merge_patch, canon_patch_apply,
-    canon_patch_generate,
+    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_jsonl_canonical_digest,
+    canon_jsonl_canonical_form, canon_jsonl_digests, canon_jsonl_equivalent, canon_last_error,
+    canon_merge, canon_merge_generate, canon_merge_options, canon_merge_patch, canon_patch_apply,
+    canon_patch_generate, canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff,
+    canon_rdfc_equivalent,
     canon_result_data, canon_result_free, canon_result_len, canon_result_status,
-    canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff,
-    canon_rdfc_equivalent, canon_ruby_canonical_digest, canon_ruby_canonical_form,
-    canon_string_free, canon_version, CanonResult, CanonStatus, ABI_VERSION,
+    canon_ruby_canonical_digest, canon_ruby_canonical_form, canon_string_free, canon_version,
+    canon_yaml_multidoc_canonical_digest, canon_yaml_multidoc_canonical_form,
+    canon_yaml_multidoc_digests, canon_yaml_multidoc_equivalent, CanonResult, CanonStatus,
+    ABI_VERSION,
 };
 
 fn cstr(text: &str) -> CString {
@@ -974,4 +977,142 @@ fn rdfc_refusals_and_argument_checks() {
     assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
     let result = canon_rdfc_diff(ptr_of(bad), bad.len(), ptr::null(), 0);
     assert_eq!(result_error(result).0, CanonStatus::Parse);
+}
+
+#[test]
+fn multidoc_streams_surface() {
+    // YAML multi-document stream.
+    let yaml_input = "b: 2\na: 1\n---\nc: 3\n";
+    let form = canon_yaml_multidoc_canonical_form(ptr_of(yaml_input), yaml_input.len());
+    assert_eq!(result_text(form), "---\na: 1\nb: 2\n---\nc: 3\n");
+    let digest = result_text(canon_yaml_multidoc_canonical_digest(
+        ptr_of(yaml_input),
+        yaml_input.len(),
+    ));
+    assert_eq!(digest.len(), 64);
+    let digests = result_text(canon_yaml_multidoc_digests(
+        ptr_of(yaml_input),
+        yaml_input.len(),
+    ));
+    let parsed: serde_json::Value = serde_json::from_str(&digests).expect("digest list JSON");
+    assert_eq!(parsed.as_array().expect("array").len(), 2);
+
+    let mut equal: c_int = -1;
+    let status = canon_yaml_multidoc_equivalent(
+        ptr_of(yaml_input),
+        yaml_input.len(),
+        ptr_of(yaml_input),
+        yaml_input.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+
+    // Document-count-aware: one document is not equivalent to two.
+    let one = "a: 1\n";
+    let two = "a: 1\n---\n";
+    equal = -1;
+    let status =
+        canon_yaml_multidoc_equivalent(ptr_of(one), one.len(), ptr_of(two), two.len(), &mut equal);
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 0);
+
+    // Empty streams: zero documents / zero records.
+    let form = canon_yaml_multidoc_canonical_form(ptr::null(), 0);
+    assert_eq!(result_text(form), "");
+    let form = canon_jsonl_canonical_form(ptr::null(), 0, 0);
+    assert_eq!(result_text(form), "");
+
+    // JSON Lines.
+    let jsonl = "{\"b\":1,\"a\":2}\n{\"a\":3}\n";
+    let form = canon_jsonl_canonical_form(ptr_of(jsonl), jsonl.len(), 0);
+    assert_eq!(result_text(form), "{\"a\":2,\"b\":1}\n{\"a\":3}\n");
+
+    // A one-record stream has the single-document JSON canonical digest.
+    let line = "{\"b\":1,\"a\":2}";
+    let digest = result_text(canon_jsonl_canonical_digest(ptr_of(line), line.len(), 0));
+    let format = cstr("json");
+    let single = result_text(canon_canonical_digest(
+        format.as_ptr(),
+        ptr_of(line),
+        line.len(),
+    ));
+    assert_eq!(digest, single);
+
+    let digests = result_text(canon_jsonl_digests(ptr_of(jsonl), jsonl.len()));
+    let parsed: serde_json::Value = serde_json::from_str(&digests).expect("digest list JSON");
+    assert_eq!(parsed.as_array().expect("array").len(), 2);
+
+    // Sorted-set mode.
+    let order_a = "2\n1\n";
+    let order_b = "1\n2\n";
+    let form = canon_jsonl_canonical_form(ptr_of(order_a), order_a.len(), 1);
+    assert_eq!(result_text(form), order_b);
+    let digest_a = result_text(canon_jsonl_canonical_digest(
+        ptr_of(order_a),
+        order_a.len(),
+        1,
+    ));
+    let digest_b = result_text(canon_jsonl_canonical_digest(
+        ptr_of(order_b),
+        order_b.len(),
+        1,
+    ));
+    assert_eq!(digest_a, digest_b);
+
+    // Equivalence: order-sensitive by default, sorted when requested.
+    let mut equal: c_int = -1;
+    let status = canon_jsonl_equivalent(
+        ptr_of(order_a),
+        order_a.len(),
+        ptr_of(order_b),
+        order_b.len(),
+        0,
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 0);
+    let status = canon_jsonl_equivalent(
+        ptr_of(order_a),
+        order_a.len(),
+        ptr_of(order_b),
+        order_b.len(),
+        1,
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+}
+
+#[test]
+fn multidoc_refusals_and_argument_checks() {
+    // Malformed JSON Lines record: parse status, message carries the line.
+    let bad = "{\"a\":1}\nnope\n";
+    let (status, message) = result_error(canon_jsonl_canonical_form(ptr_of(bad), bad.len(), 0));
+    assert_eq!(status, CanonStatus::Parse);
+    assert!(message.contains("line 2"), "{message}");
+
+    // Malformed YAML document: parse status.
+    let bad_yaml = "a: [\n";
+    let (status, _) = result_error(canon_yaml_multidoc_canonical_form(
+        ptr_of(bad_yaml),
+        bad_yaml.len(),
+    ));
+    assert_eq!(status, CanonStatus::Parse);
+
+    // NULL with non-zero length is an invalid argument.
+    let (status, _) = result_error(canon_yaml_multidoc_canonical_form(ptr::null(), 1));
+    assert_eq!(status, CanonStatus::InvalidArgument);
+
+    // NULL out_equivalent is rejected before parsing.
+    let status = canon_yaml_multidoc_equivalent(ptr::null(), 0, ptr::null(), 0, ptr::null_mut());
+    assert_eq!(status, CanonStatus::InvalidArgument);
+    let status = canon_jsonl_equivalent(ptr::null(), 0, ptr::null(), 0, 0, ptr::null_mut());
+    assert_eq!(status, CanonStatus::InvalidArgument);
+
+    // Empty YAML streams are zero documents: equivalent.
+    let mut equal: c_int = -1;
+    let status = canon_yaml_multidoc_equivalent(ptr::null(), 0, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
 }

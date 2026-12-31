@@ -16,12 +16,21 @@ use crate::{
     canonicalize_subset, cbor_canonical_digest as rs_cbor_canonical_digest,
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
-    jcs_canonicalize as rs_jcs_canonicalize, rdfc_canonical_digest as rs_rdfc_canonical_digest,
-    rdfc_canonicalize as rs_rdfc_canonicalize, rdfc_diff as rs_rdfc_diff,
-    rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest as rs_ruby_canonical_digest,
+    jcs_canonicalize as rs_jcs_canonicalize,
+    jsonl_canonical_digest_with as rs_jsonl_canonical_digest_with,
+    jsonl_canonical_form_with as rs_jsonl_canonical_form_with, jsonl_digests as rs_jsonl_digests,
+    jsonl_equivalent_with as rs_jsonl_equivalent_with,
+    rdfc_canonical_digest as rs_rdfc_canonical_digest, rdfc_canonicalize as rs_rdfc_canonicalize,
+    rdfc_diff as rs_rdfc_diff, rdfc_equivalent as rs_rdfc_equivalent,
+    ruby_canonical_digest as rs_ruby_canonical_digest,
     ruby_canonical_form as rs_ruby_canonical_form, semantic_diff_json_with_options,
-    semantic_equivalent_with_options, CanonicalizeOptions, ComparisonResult, DiffValue, Error,
-    ExclusiveC14nOptions, Format, MatchBy, Profile, SemanticDiffOptions,
+    semantic_equivalent_with_options,
+    yaml_multidoc_canonical_digest as rs_yaml_multidoc_canonical_digest,
+    yaml_multidoc_canonical_form as rs_yaml_multidoc_canonical_form,
+    yaml_multidoc_digests as rs_yaml_multidoc_digests,
+    yaml_multidoc_equivalent as rs_yaml_multidoc_equivalent, CanonicalizeOptions, ComparisonResult,
+    DiffValue, Error, ExclusiveC14nOptions, Format, JsonlOptions, MatchBy, Profile,
+    SemanticDiffOptions,
 };
 
 /// Every refusal crosses the boundary as a proper JS `Error` carrying
@@ -706,4 +715,67 @@ pub fn rdfc_diff(first: &str, second: &str) -> Result<String, JsError> {
         "differences": differences,
     })
     .to_string())
+}
+
+// -- multi-document streams (moxml/canon#447) ------------------------------
+
+/// Canonical YAML multi-document stream (every `---`-separated
+/// document canonicalized and concatenated). Refused in the wasm
+/// bundle (no YAML engine), like every YAML surface.
+#[wasm_bindgen]
+pub fn yaml_multidoc_canonical_form(input: &str) -> Result<String, JsError> {
+    rs_yaml_multidoc_canonical_form(input).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical YAML multi-document
+/// stream. Refused in the wasm bundle (no YAML engine).
+#[wasm_bindgen]
+pub fn yaml_multidoc_canonical_digest(input: &str) -> Result<String, JsError> {
+    rs_yaml_multidoc_canonical_digest(input).map_err(js_err)
+}
+
+/// Per-document SHA-256 hex digests of a YAML multi-document stream.
+/// Refused in the wasm bundle (no YAML engine).
+#[wasm_bindgen]
+pub fn yaml_multidoc_digests(input: &str) -> Result<Vec<String>, JsError> {
+    rs_yaml_multidoc_digests(input).map_err(js_err)
+}
+
+/// Document-count-aware YAML multi-document stream equivalence.
+/// Refused in the wasm bundle (no YAML engine).
+#[wasm_bindgen]
+pub fn yaml_multidoc_equivalent(first: &str, second: &str) -> Result<bool, JsError> {
+    rs_yaml_multidoc_equivalent(first, second).map_err(js_err)
+}
+
+/// Canonical JSON Lines form: one RFC 8785 JCS canonical JSON record
+/// per line, each terminated with `\n`. `sorted` selects the sorted-set
+/// dataset mode (records sorted bytewise); `false` is order-sensitive.
+#[wasm_bindgen]
+pub fn jsonl_canonical_form(input: &str, sorted: bool) -> Result<String, JsError> {
+    let options = JsonlOptions { sorted };
+    rs_jsonl_canonical_form_with(input, &options).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical JSON Lines stream
+/// (records joined by `\n` without the final terminator, so a
+/// one-record stream matches `canonical_digest("json", record)`).
+#[wasm_bindgen]
+pub fn jsonl_canonical_digest(input: &str, sorted: bool) -> Result<String, JsError> {
+    let options = JsonlOptions { sorted };
+    rs_jsonl_canonical_digest_with(input, &options).map_err(js_err)
+}
+
+/// Per-record SHA-256 hex digests of the canonical JSON Lines records
+/// (input order).
+#[wasm_bindgen]
+pub fn jsonl_digests(input: &str) -> Result<Vec<String>, JsError> {
+    rs_jsonl_digests(input).map_err(js_err)
+}
+
+/// JSON Lines equivalence: order-sensitive by default, sorted multiset
+/// when `sorted` is true.
+#[wasm_bindgen]
+pub fn jsonl_equivalent(first: &str, second: &str, sorted: bool) -> Result<bool, JsError> {
+    rs_jsonl_equivalent_with(first, second, &JsonlOptions { sorted }).map_err(js_err)
 }

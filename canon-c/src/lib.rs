@@ -47,12 +47,17 @@ use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, cbor_canonical_digest as rs_cbor_digest,
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
-    jcs_canonicalize, merge::merge, merge::merge_with_options, patch,
-    rdfc_canonical_digest as rs_rdfc_digest,
-    rdfc_canonicalize as rs_rdfc_canonicalize, rdfc_diff as rs_rdfc_diff,
-    rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest, ruby_canonical_form,
-    CborDiffResult, ComparisonResult, DiffValue, Error, Format, JsonNumber, JsonValue, MergeResult,
-    MergeOptions, Profile, RdfcDiffResult,
+    jcs_canonicalize, jsonl_canonical_digest_with as rs_jsonl_digest,
+    jsonl_canonical_form_with as rs_jsonl_form, jsonl_digests as rs_jsonl_digests,
+    jsonl_equivalent_with as rs_jsonl_equivalent, merge::merge, merge::merge_with_options, patch,
+    rdfc_canonical_digest as rs_rdfc_digest, rdfc_canonicalize as rs_rdfc_canonicalize,
+    rdfc_diff as rs_rdfc_diff, rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest,
+    ruby_canonical_form, yaml_multidoc_canonical_digest as rs_yaml_multidoc_digest,
+    yaml_multidoc_canonical_form as rs_yaml_multidoc_form,
+    yaml_multidoc_digests as rs_yaml_multidoc_digests,
+    yaml_multidoc_equivalent as rs_yaml_multidoc_equivalent, CborDiffResult, ComparisonResult,
+    DiffValue, Error, Format, JsonNumber, JsonValue, JsonlOptions, MergeOptions, MergeResult,
+    Profile, RdfcDiffResult,
 };
 use serde_json::{json, Map, Value};
 
@@ -154,17 +159,21 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::JcsInvalidUtf16(_)
         | Error::YamlParse(_)
         | Error::TomlParse(_)
+        | Error::JsonlParse { .. }
         | Error::CborParse(_)
         | Error::CborDuplicateKey(_)
         | Error::CborNotDeterministic(_)
         | Error::NQuadsParse(_)
         | Error::Rdfc(_) => CanonStatus::Parse,
-        // A CBOR, N-Quads or TOML document past a hazard limit is a
-        // malformed-input refusal like any other parse failure.
+        // A CBOR, N-Quads, TOML or multi-document stream past a hazard
+        // limit is a malformed-input refusal like any other parse
+        // failure.
         Error::SizeLimitExceeded { kind, .. }
             if kind.starts_with("cbor_")
                 || kind.starts_with("rdfc_")
-                || kind.starts_with("toml_") =>
+                || kind.starts_with("toml_")
+                || kind.starts_with("multidoc_")
+                || kind.starts_with("jsonl_") =>
         {
             CanonStatus::Parse
         }
@@ -635,6 +644,155 @@ pub extern "C" fn canon_rdfc_diff(
         let second = unsafe { parse_text(second, second_len, "second") }?;
         let result = rs_rdfc_diff(first, second).map_err(abi_error)?;
         Ok(rdfc_diff_json(&result).into_bytes())
+    })
+}
+
+// -- multi-document streams (moxml/canon#447) ------------------------------
+
+fn digest_list_json(digests: Vec<String>) -> Vec<u8> {
+    Value::Array(digests.into_iter().map(Value::String).collect())
+        .to_string()
+        .into_bytes()
+}
+
+fn jsonl_options(sorted: c_int) -> JsonlOptions {
+    JsonlOptions {
+        sorted: sorted != 0,
+    }
+}
+
+/// Canonical YAML multi-document stream (UTF-8 text: every
+/// `---`-separated document canonicalized and concatenated).
+#[no_mangle]
+pub extern "C" fn canon_yaml_multidoc_canonical_form(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_yaml_multidoc_form(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Lowercase SHA-256 hex digest of the canonical YAML multi-document
+/// stream (64 ASCII bytes, no newline).
+#[no_mangle]
+pub extern "C" fn canon_yaml_multidoc_canonical_digest(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_yaml_multidoc_digest(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Per-document SHA-256 hex digests of a YAML multi-document stream as
+/// a JSON array of strings, in stream order.
+#[no_mangle]
+pub extern "C" fn canon_yaml_multidoc_digests(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        let digests = rs_yaml_multidoc_digests(input).map_err(abi_error)?;
+        Ok(digest_list_json(digests))
+    })
+}
+
+/// Document-count-aware equivalence of two YAML multi-document streams.
+/// Writes 1 or 0 to `out_equivalent`.
+#[no_mangle]
+pub extern "C" fn canon_yaml_multidoc_equivalent(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+    out_equivalent: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_equivalent.is_null() {
+            return Err(AbiError::invalid("out_equivalent is NULL"));
+        }
+        let first = unsafe { parse_text(first, first_len, "first") }?;
+        let second = unsafe { parse_text(second, second_len, "second") }?;
+        let equivalent = rs_yaml_multidoc_equivalent(first, second).map_err(abi_error)?;
+        unsafe { *out_equivalent = c_int::from(equivalent) };
+        Ok(())
+    })
+}
+
+/// Canonical JSON Lines form: one RFC 8785 JCS record per line, each
+/// terminated with `\n`. `sorted` is 0 for order-sensitive (the
+/// default) or non-zero for sorted-set dataset mode.
+#[no_mangle]
+pub extern "C" fn canon_jsonl_canonical_form(
+    input: *const c_char,
+    input_len: usize,
+    sorted: c_int,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_jsonl_form(input, &jsonl_options(sorted))
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Lowercase SHA-256 hex digest of the canonical JSON Lines stream
+/// (records joined by `\n` without the final terminator; a one-record
+/// stream matches `canon_canonical_digest("json", record)`).
+#[no_mangle]
+pub extern "C" fn canon_jsonl_canonical_digest(
+    input: *const c_char,
+    input_len: usize,
+    sorted: c_int,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_jsonl_digest(input, &jsonl_options(sorted))
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Per-record SHA-256 hex digests of a JSON Lines stream as a JSON
+/// array of strings, in input order.
+#[no_mangle]
+pub extern "C" fn canon_jsonl_digests(input: *const c_char, input_len: usize) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        let digests = rs_jsonl_digests(input).map_err(abi_error)?;
+        Ok(digest_list_json(digests))
+    })
+}
+
+/// JSON Lines equivalence: order-sensitive when `sorted` is 0, sorted
+/// multiset when non-zero. Writes 1 or 0 to `out_equivalent`.
+#[no_mangle]
+pub extern "C" fn canon_jsonl_equivalent(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+    sorted: c_int,
+    out_equivalent: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_equivalent.is_null() {
+            return Err(AbiError::invalid("out_equivalent is NULL"));
+        }
+        let first = unsafe { parse_text(first, first_len, "first") }?;
+        let second = unsafe { parse_text(second, second_len, "second") }?;
+        let equivalent =
+            rs_jsonl_equivalent(first, second, &jsonl_options(sorted)).map_err(abi_error)?;
+        unsafe { *out_equivalent = c_int::from(equivalent) };
+        Ok(())
     })
 }
 

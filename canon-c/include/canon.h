@@ -371,6 +371,64 @@ CANON_API canon_result *canon_merge_generate(const char *format,
                                              const char *to,
                                              size_t to_len);
 
+/* -- multi-document streams (moxml/canon#447) ---------------------------- */
+
+/* Canonical YAML multi-document stream: every ---separated document
+ * canonicalized by the single-document YAML canonicalizer and
+ * concatenated (each document's form starts with "---" and ends with
+ * "\n"; a document-less stream is the empty string). */
+CANON_API canon_result *canon_yaml_multidoc_canonical_form(const char *input,
+                                                           size_t input_len);
+
+/* Lowercase SHA-256 hex digest of the canonical YAML multi-document
+ * stream (64 ASCII bytes, no newline). */
+CANON_API canon_result *canon_yaml_multidoc_canonical_digest(const char *input,
+                                                             size_t input_len);
+
+/* Per-document SHA-256 hex digests of a YAML multi-document stream as
+ * a JSON array of strings, in stream order. */
+CANON_API canon_result *canon_yaml_multidoc_digests(const char *input,
+                                                    size_t input_len);
+
+/* Document-count-aware equivalence of two YAML multi-document streams:
+ * true when both have the same number of documents and each
+ * corresponding document has the same canonical form. Writes 1 or 0 to
+ * out_equivalent. */
+CANON_API canon_status canon_yaml_multidoc_equivalent(const char *first,
+                                                      size_t first_len,
+                                                      const char *second,
+                                                      size_t second_len,
+                                                      int *out_equivalent);
+
+/* Canonical JSON Lines form: one RFC 8785 JCS canonical JSON record per
+ * line, each terminated with "\n" ("" for zero records). sorted is 0
+ * for the order-sensitive default or non-zero for the sorted-set
+ * dataset mode (records sorted bytewise). */
+CANON_API canon_result *canon_jsonl_canonical_form(const char *input,
+                                                   size_t input_len,
+                                                   int sorted);
+
+/* Lowercase SHA-256 hex digest of the canonical JSON Lines stream: the
+ * canonical records joined by "\n" without the final terminator, so a
+ * one-record stream matches canon_canonical_digest("json", record). */
+CANON_API canon_result *canon_jsonl_canonical_digest(const char *input,
+                                                     size_t input_len,
+                                                     int sorted);
+
+/* Per-record SHA-256 hex digests of a JSON Lines stream as a JSON array
+ * of strings, in input order. */
+CANON_API canon_result *canon_jsonl_digests(const char *input,
+                                            size_t input_len);
+
+/* JSON Lines equivalence: order-sensitive when sorted is 0, sorted
+ * multiset when non-zero. Writes 1 or 0 to out_equivalent. */
+CANON_API canon_status canon_jsonl_equivalent(const char *first,
+                                              size_t first_len,
+                                              const char *second,
+                                              size_t second_len,
+                                              int sorted,
+                                              int *out_equivalent);
+
 /* -- result handle ------------------------------------------------------- */
 
 /* Status of result; CANON_ERROR_INVALID_ARGUMENT when result is NULL. */
