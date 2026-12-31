@@ -3,8 +3,9 @@
  *
  * Canonicalization, canonical digests, equivalence, structured comparison,
  * structural three-way merge and patch (RFC 6902, RFC 5261, RFC 7396) for
- * XML, JSON, YAML and HTML, backed by the one Rust implementation
- * (canon-rs).
+ * XML, JSON, YAML and HTML, plus RFC 8949 Section 4.2.1 deterministic CBOR
+ * encoding, digest, equivalence and diff for binary CBOR, backed by the one
+ * Rust implementation (canon-rs).
  *
  * ABI version
  * -----------
@@ -52,6 +53,11 @@
  *   is CANON_ERROR_INVALID_ARGUMENT. An unknown format or profile is
  *   CANON_ERROR_UNSUPPORTED; bytes that are not valid UTF-8 are
  *   CANON_ERROR_INVALID_ARGUMENT.
+ * - The canon_cbor_* functions take explicit (pointer, length) raw byte
+ *   pairs: CBOR input is binary and is never validated as UTF-8. A NULL
+ *   pointer with length 0 is the empty input (refused by the CBOR parser);
+ *   a NULL pointer with non-zero length is CANON_ERROR_INVALID_ARGUMENT.
+ *   The canon_cbor_canonical_form payload is binary CBOR, not text.
  *
  * Error handling
  * --------------
@@ -77,8 +83,10 @@
  * CANON_ERROR_UNSUPPORTED      unsupported format, profile, patch format
  *                              (HTML has no patch layer) or merge format
  *                              (only JSON and YAML merge)
- * CANON_ERROR_PARSE            malformed XML/HTML/JSON/YAML, a C14N or JCS
- *                              refusal, or an unsupported YAML construct
+ * CANON_ERROR_PARSE            malformed XML/HTML/JSON/YAML/CBOR, a C14N or
+ *                              JCS refusal, an unsupported YAML construct,
+ *                              a CBOR duplicate map key, or a CBOR document
+ *                              past the nesting/node hazard limit
  * CANON_ERROR_PATCH            a patch operation failed, or a document
  *                              cannot be expressed as the requested patch
  *                              format
@@ -197,6 +205,36 @@ CANON_API canon_result *canon_ruby_canonical_digest(const char *format,
 /* RFC 8785 JCS canonicalization of JSON text. */
 CANON_API canon_result *canon_jcs_canonicalize(const char *input,
                                                size_t input_len);
+
+/* -- deterministic CBOR (RFC 8949 Section 4.2.1) ------------------------- */
+
+/* Deterministic CBOR encoding of any well-formed CBOR input (input: raw
+ * bytes, input_len bytes). The payload is the canonical CBOR bytes (binary,
+ * not text; read it with canon_result_len / canon_result_data). */
+CANON_API canon_result *canon_cbor_canonical_form(const char *input,
+                                                  size_t input_len);
+
+/* Lowercase SHA-256 hex digest of the deterministic CBOR encoding of input
+ * (64 ASCII bytes, no newline). */
+CANON_API canon_result *canon_cbor_canonical_digest(const char *input,
+                                                    size_t input_len);
+
+/* Sets *out_equivalent to 1 when first and second are equivalent CBOR
+ * documents (same decoded data model, hence the same canonical form),
+ * 0 otherwise, and returns CANON_OK. */
+CANON_API canon_status canon_cbor_equivalent(const char *first,
+                                             size_t first_len,
+                                             const char *second,
+                                             size_t second_len,
+                                             int *out_equivalent);
+
+/* Structured CBOR comparison as JSON text (object keys sorted): equivalent
+ * and differences (each path, kind, message, value_a, value_b). kind is
+ * "missing_node", "extra_node", "type_mismatch" or "value_mismatch". */
+CANON_API canon_result *canon_cbor_diff(const char *first,
+                                        size_t first_len,
+                                        const char *second,
+                                        size_t second_len);
 
 /* -- comparison ---------------------------------------------------------- */
 

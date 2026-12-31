@@ -44,9 +44,12 @@ use std::slice;
 use std::sync::OnceLock;
 
 use canon_rs::{
-    canonical_bytes, canonical_digest, canonical_form, diff_with_profile, equivalent_with_profile,
+    canonical_bytes, canonical_digest, canonical_form, cbor_canonical_digest as rs_cbor_digest,
+    cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
+    cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize, merge::merge, patch, ruby_canonical_digest, ruby_canonical_form,
-    ComparisonResult, DiffValue, Error, Format, JsonNumber, JsonValue, MergeResult, Profile,
+    CborDiffResult, ComparisonResult, DiffValue, Error, Format, JsonNumber, JsonValue, MergeResult,
+    Profile,
 };
 use serde_json::{json, Map, Value};
 
@@ -146,12 +149,21 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::JcsNonFiniteNumber
         | Error::JcsIntegerOutOfRange(_)
         | Error::JcsInvalidUtf16(_)
-        | Error::YamlParse(_) => CanonStatus::Parse,
+        | Error::YamlParse(_)
+        | Error::CborParse(_)
+        | Error::CborDuplicateKey(_)
+        | Error::CborNotDeterministic(_) => CanonStatus::Parse,
+        // A CBOR document past the nesting or node count hazard limit is a
+        // malformed-input refusal like any other CBOR parse failure.
+        Error::SizeLimitExceeded { kind, .. } if kind.starts_with("cbor_") => CanonStatus::Parse,
         // Streaming I/O failures never cross the C ABI (it has no
         // streaming entry point); the arm keeps the match exhaustive.
         // The semantic tree diff node-count guard is a caller
-        // configuration limit, not a parse failure.
-        Error::Io(_) | Error::SizeLimitExceeded { .. } => CanonStatus::InvalidArgument,
+        // configuration limit, not a parse failure. `CborEncode` is a
+        // model the encoder refuses, which no ABI input can produce.
+        Error::Io(_) | Error::SizeLimitExceeded { .. } | Error::CborEncode(_) => {
+            CanonStatus::InvalidArgument
+        }
     }
 }
 
@@ -274,6 +286,29 @@ unsafe fn parse_text<'a>(
     }
     let bytes = slice::from_raw_parts(pointer.cast::<u8>(), len);
     std::str::from_utf8(bytes).map_err(|_| AbiError::invalid(format!("{name} is not valid UTF-8")))
+}
+
+/// Borrows a `(pointer, length)` raw byte input pair. A NULL pointer is
+/// accepted only for a zero length (the empty input).
+///
+/// # Safety
+///
+/// When `len > 0`, `pointer` must be non-NULL and point to `len` readable
+/// bytes that stay valid for the duration of the call.
+unsafe fn parse_bytes<'a>(
+    pointer: *const c_char,
+    len: usize,
+    name: &str,
+) -> Result<&'a [u8], AbiError> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if pointer.is_null() {
+        return Err(AbiError::invalid(format!(
+            "{name} is NULL with length {len}"
+        )));
+    }
+    Ok(slice::from_raw_parts(pointer.cast::<u8>(), len))
 }
 
 /// Reads a NUL-terminated profile name; NULL or empty selects `default`.
@@ -427,6 +462,77 @@ pub extern "C" fn canon_jcs_canonicalize(
         jcs_canonicalize(input)
             .map(String::into_bytes)
             .map_err(abi_error)
+    })
+}
+
+// -- deterministic CBOR (RFC 8949 Section 4.2.1) ---------------------------
+
+/// RFC 8949 Section 4.2.1 deterministic encoding of any well-formed CBOR
+/// input. The payload is the canonical CBOR bytes (binary; read it with
+/// `canon_result_len`, do not treat it as text).
+#[no_mangle]
+pub extern "C" fn canon_cbor_canonical_form(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_bytes(input, input_len, "input") }?;
+        rs_cbor_canonical_form(input).map_err(abi_error)
+    })
+}
+
+/// Lowercase SHA-256 hex digest of the deterministic encoding of a CBOR
+/// document (64 ASCII bytes, no newline).
+#[no_mangle]
+pub extern "C" fn canon_cbor_canonical_digest(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_bytes(input, input_len, "input") }?;
+        rs_cbor_digest(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// True when two CBOR documents share one canonical form. Writes 1 or 0
+/// to `out_equivalent`.
+#[no_mangle]
+pub extern "C" fn canon_cbor_equivalent(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+    out_equivalent: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_equivalent.is_null() {
+            return Err(AbiError::invalid("out_equivalent is NULL"));
+        }
+        let first = unsafe { parse_bytes(first, first_len, "first") }?;
+        let second = unsafe { parse_bytes(second, second_len, "second") }?;
+        let equivalent = rs_cbor_equivalent(first, second).map_err(abi_error)?;
+        unsafe { *out_equivalent = c_int::from(equivalent) };
+        Ok(())
+    })
+}
+
+/// Structured CBOR comparison as JSON text: `equivalent` and
+/// `differences` (each `path`, `kind`, `message`, `value_a`, `value_b`;
+/// object keys sorted).
+#[no_mangle]
+pub extern "C" fn canon_cbor_diff(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let first = unsafe { parse_bytes(first, first_len, "first") }?;
+        let second = unsafe { parse_bytes(second, second_len, "second") }?;
+        let result = rs_cbor_diff(first, second).map_err(abi_error)?;
+        Ok(cbor_diff_json(&result).into_bytes())
     })
 }
 
@@ -752,6 +858,27 @@ fn comparison_json(result: &ComparisonResult) -> String {
         "equivalent": result.equivalent,
         "summary": result.summary(),
         "differences": differences,
+    })
+    .to_string()
+}
+
+fn cbor_diff_json(result: &CborDiffResult) -> String {
+    let differences: Vec<Value> = result
+        .differences
+        .iter()
+        .map(|difference| {
+            json!({
+                "kind": difference.kind.as_str(),
+                "message": difference.message.as_str(),
+                "path": difference.path.as_str(),
+                "value_a": difference.value_a.as_deref(),
+                "value_b": difference.value_b.as_deref(),
+            })
+        })
+        .collect();
+    json!({
+        "differences": differences,
+        "equivalent": result.equivalent,
     })
     .to_string()
 }

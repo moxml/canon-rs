@@ -37,6 +37,21 @@ pub enum Error {
     /// YAML construct outside the supported canonical subset (see the
     /// README for the exact matched subset).
     YamlUnsupported(String),
+    /// Malformed CBOR input: a truncated item, invalid UTF-8 in a text
+    /// string, reserved additional information, an invalid simple value,
+    /// a break stop code outside an indefinite-length item, or trailing
+    /// bytes.
+    CborParse(String),
+    /// A CBOR map repeats a key: two keys encode to identical
+    /// deterministic bytes.
+    CborDuplicateKey(String),
+    /// `cbor::parse_strict` refused input that is valid CBOR but not
+    /// deterministically encoded (indefinite-length item, non-preferred
+    /// argument or floating-point encoding, or unsorted map keys).
+    CborNotDeterministic(String),
+    /// A CBOR value model could not be deterministically encoded
+    /// (reserved simple value `24..=31`).
+    CborEncode(String),
     /// An I/O error from the reader or writer of a streaming call
     /// ([`crate::digest_io`] / [`crate::canonicalize_io`]).
     Io(String),
@@ -119,6 +134,14 @@ impl fmt::Display for Error {
             Error::YamlUnsupported(message) => {
                 write!(f, "unsupported YAML construct: {message}")
             }
+            Error::CborParse(message) => write!(f, "CBOR parse error: {message}"),
+            Error::CborDuplicateKey(key) => {
+                write!(f, "CBOR duplicate map key: {key}")
+            }
+            Error::CborNotDeterministic(message) => {
+                write!(f, "CBOR not deterministically encoded: {message}")
+            }
+            Error::CborEncode(message) => write!(f, "CBOR encode error: {message}"),
             Error::Io(message) => write!(f, "I/O error: {message}"),
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
             Error::UnsupportedPatchFormat(format) => {

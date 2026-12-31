@@ -1,10 +1,12 @@
 # canon-rs
 
-`canon-rs` is the Rust runtime of the [canon](https://github.com/moxml/canon)
+``canon-rs` is the Rust runtime of the [canon](https://github.com/moxml/canon)
 contract: canonical forms, canonical SHA-256 digests, and
 canonical-equivalence comparison with structured differences for XML, JSON,
 YAML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
-MOVE operations) — byte-identical to the Ruby `canon` gem. It is a standalone
+MOVE operations) — byte-identical to the Ruby `canon` gem — and RFC 8949
+Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
+diff). It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
 bindings live in their own repositories: [canon](https://github.com/moxml/canon)
 (Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
@@ -110,6 +112,12 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
 | `String` | — (comparison-only format, matching Ruby Canon's `:string`) | — | Equivalence is exact string equality; `canonical_form` returns `Error::UnsupportedFormat`. |
 | `Html` / `Html4` / `Html5` | `Canon::Formatters::HtmlFormatter` semantics on the `leptris` HTML engine (XHTML input under `Html` follows the XML branch) | SHA-256 of the HTML form | Attribute sort, whitespace normalization (whitespace-sensitive: `pre`/`code`/`textarea`/`script`/`style`), block-element spacing. |
 
+CBOR is a binary format and has no `Format` variant: its deterministic
+encoding (`cbor_canonical_form`), digest (`cbor_canonical_digest`),
+equivalence (`cbor_equivalent`) and diff (`cbor_diff`) are byte-slice
+functions on the `canon_rs::cbor` module — see "Deterministic CBOR"
+below.
+
 `ruby_canonical_form(format, content)` / `ruby_canonical_digest(format, content)`
 expose exact `Canon.format` / `Canon.digest` parity for all three formats.
 Note that Ruby's JSON formatter (`JSON.pretty_generate` over key-sorted data)
@@ -193,6 +201,10 @@ a time):
 | --- | --- |
 | `DigestStream` | `new DigestStream(format)`, `update(chunk: Uint8Array): void`, `finish(): string` (lowercase SHA-256 hex) |
 | `CanonicalStream` | `new CanonicalStream(format)` or `CanonicalStream.with_comments(format)`, `update(chunk: Uint8Array): Uint8Array` (canonical bytes the chunk completed), `finish(): Uint8Array` (the remainder) |
+| `cbor_canonical_form(input: Uint8Array): Uint8Array` | RFC 8949 Section 4.2.1 deterministic CBOR encoding |
+| `cbor_canonical_digest(input: Uint8Array): string` | SHA-256 hex of the canonical CBOR bytes |
+| `cbor_equivalent(first: Uint8Array, second: Uint8Array): boolean` | CBOR data-model equivalence |
+| `cbor_diff(first: Uint8Array, second: Uint8Array): string` | CBOR diff as JSON text (`equivalent`, `differences`) |
 
 YAML is refused in the bundle (`DigestStream` / `CanonicalStream` with
 `"yaml"` throw the same `yaml is not available in the wasm bundle` JS
@@ -635,6 +647,112 @@ return `Error::PatchUnrepresentable` as in the patch layer. Keyed array
 alignment (identity-key matching) and conflict-marker output are
 follow-ups.
 
+### Deterministic CBOR (RFC 8949 Section 4.2.1)
+
+CBOR is a binary format, so it is exposed through byte-slice functions
+instead of the `&str`-based `Format` surface (`Format` has no `Cbor`
+variant; callers pass `&[u8]`):
+
+```rust
+use canon_rs::{
+    cbor::{self, CborValue},
+    cbor_canonical_digest, cbor_canonical_form, cbor_diff, cbor_equivalent,
+};
+
+// RFC 8949 Appendix A: {_ "Fun": true, "Amt": -2} (indefinite length,
+// unsorted keys) normalizes to the sorted definite-length map.
+let input = [0xbf, 0x63, 0x46, 0x75, 0x6e, 0xf5, 0x63, 0x41, 0x6d, 0x74, 0x21, 0xff];
+let canonical = cbor_canonical_form(&input)?;
+assert_eq!(canonical, [0xa2, 0x63, 0x41, 0x6d, 0x74, 0x21, 0x63, 0x46, 0x75, 0x6e, 0xf5]);
+
+// SHA-256 hex of the canonical bytes.
+let digest = cbor_canonical_digest(&input)?;
+assert_eq!(digest.len(), 64);
+
+// Equivalence over the decoded data model.
+assert!(cbor_equivalent(&input, &canonical)?);
+
+// Structured diff: path, kind, message, value_a, value_b.
+let diff = cbor_diff(&[0x01], &[0xf9, 0x3c, 0x00])?; // 1 vs 1.0
+assert!(!diff.equivalent);
+assert_eq!(diff.differences[0].path, "");
+
+// Parse / deterministic validation / encode.
+let value = cbor::parse(&input)?;
+assert_eq!(cbor::encode_deterministic(&value)?, canonical);
+assert!(cbor::parse_strict(&canonical).is_ok());
+assert!(cbor::parse_strict(&input).is_err()); // indefinite-length / unsorted
+```
+
+Surface: `cbor::canonical_form` (alias `cbor_canonical_form`),
+`cbor::canonical_digest` (`cbor_canonical_digest`), `cbor::equivalent`
+(`cbor_equivalent`), `cbor::diff` (`cbor_diff`), `cbor::parse`,
+`cbor::parse_strict` and `cbor::encode_deterministic`; the value model is
+`cbor::CborValue` and the diff types are `cbor::CborDiffResult`,
+`cbor::CborDifference` and `cbor::CborDifferenceKind` (all re-exported at
+the crate root). The wasm face exports `cbor_canonical_form`,
+`cbor_canonical_digest`, `cbor_equivalent` and `cbor_diff` (JSON text);
+the C ABI exports `canon_cbor_canonical_form`, `canon_cbor_canonical_digest`,
+`canon_cbor_equivalent` and `canon_cbor_diff`.
+
+**Rules** (RFC 8949 Section 4.2.1, core deterministic encoding):
+
+* **Preferred serialization** — arguments for integers, lengths in major
+  types 2 through 5, and tags use the shortest form: `0..=23` in the
+  initial byte, then `uint8` / `uint16` / `uint32` / `uint64` only when
+  the value does not fit the shorter form.
+* **Definite lengths only** — `parse` accepts any well-formed CBOR,
+  including indefinite lengths (chunked strings are validated chunk by
+  chunk as UTF-8), and `canonical_form` re-encodes it with definite
+  lengths (a chunked string becomes one definite-length string; an
+  indefinite-length array or map is emitted with its item count).
+  `parse_strict` refuses indefinite-length input with
+  `Error::CborNotDeterministic`.
+* **Map key order** — keys are sorted in the bytewise lexicographic
+  order of their deterministic encodings (not length-first): for example
+  `100` (`0x1864`) sorts before `-1` (`0x20`). Duplicate keys (identical
+  deterministic key bytes, including `0x01` vs `0x1801` and any two NaN
+  encodings) are refused with `Error::CborDuplicateKey`.
+* **Floating-point** — the shortest of binary16, binary32 and binary64
+  that preserves the value bit-for-bit: `0.0` is `0xf9 0000`, `-0.0` is
+  `0xf9 8000` (distinct values), infinities are half-precision, every
+  NaN is the canonical half-precision quiet NaN `0xf9 7e00`, and values
+  such as `1.5` are `0xf9 3e00` while `1.1` needs binary64.
+* **Simple values** — `0..=19` in the initial byte (`0xe0..`),
+  `false`/`true`/`null`/`undefined` as `0xf4..0xf7`, `32..=255` as
+  `0xf8 <byte>`; the reserved range `24..=31` is refused with
+  `Error::CborParse`.
+* **Text strings** must be valid UTF-8; invalid UTF-8 is refused with
+  `Error::CborParse`.
+* **Tags** are preserved (tag numbers with the shortest argument
+  encoding; deterministic encoding considerations apply to the tagged
+  content as well).
+* **Hazard limits** — nesting deeper than `cbor::MAX_DEPTH` (128) or
+  more than `cbor::MAX_NODES` (1,000,000) data items returns
+  `Error::SizeLimitExceeded` with `kind` `"cbor_depth"` /
+  `"cbor_nodes"`.
+
+**Equivalence and diff** are defined over the decoded data model: maps
+compare key-order-insensitively by canonical key encoding, all NaNs are
+equal, `-0.0` and `+0.0` are distinct, integers and floating-point
+numbers are different types (so `1` and `1.0` are not equivalent), tags
+must match, and arrays are ordered. Two documents are equivalent exactly
+when their canonical bytes are identical, so `cbor_equivalent` agrees
+with `cbor_canonical_form`. `cbor_diff` walks the common structure and
+reports `missing_node` (present only in the first), `extra_node` (present
+only in the second), `type_mismatch` and `value_mismatch` with a path
+(`""` at the root, `/0` for an array index, `/key` for a text key with
+RFC 6901 escaping, `/<diagnostic>` for any other key type).
+
+**Idempotence**: `canonical_form(canonical_form(x)) == canonical_form(x)`
+for every valid CBOR `x`; the canonical bytes are accepted by
+`parse_strict` and reproduced byte-for-byte by `encode_deterministic`.
+
+Test vectors in `tests/cbor.rs` are transcribed from RFC 8949 Appendix A
+(Table 6); the cross-runtime conformance corpus
+(`tests/fixtures/conformance.json`) is not extended for CBOR because the
+released Ruby canon gem has no CBOR surface yet.
+
 ## Matched YAML subset
 
 Parsing follows Psych/YAML 1.1 plain-scalar resolution for the supported data
@@ -784,6 +902,8 @@ panic crosses the ABI (internal panics surface as `CANON_ERROR_PANIC`).
 Exports: `canon_canonical_form`, `canon_canonical_bytes`,
 `canon_canonical_digest`, `canon_ruby_canonical_form`,
 `canon_ruby_canonical_digest`, `canon_jcs_canonicalize`,
+`canon_cbor_canonical_form`, `canon_cbor_canonical_digest`,
+`canon_cbor_equivalent`, `canon_cbor_diff` (JSON text),
 `canon_equivalent`, `canon_diff` (JSON text), `canon_merge` (JSON text:
 `merged`, `clean`, `conflicts`), `canon_patch_generate`,
 `canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate` —

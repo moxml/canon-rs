@@ -518,6 +518,46 @@ int main(void) {
     expect_error(result, CANON_ERROR_PARSE, "duplicate json key");
     result = canon_jcs_canonicalize("[9007199254740993]", 18);
     expect_error(result, CANON_ERROR_PARSE, "jcs integer out of range");
+
+    /* Deterministic CBOR (RFC 8949 Section 4.2.1): the Appendix A
+     * {_ "Fun": true, "Amt": -2} normalizes to the sorted definite-length
+     * map { "Amt": -2, "Fun": true }. */
+    {
+      static const unsigned char indefinite_map[] = {
+          0xbf, 0x63, 0x46, 0x75, 0x6e, 0xf5, 0x63,
+          0x41, 0x6d, 0x74, 0x21, 0xff};
+      static const unsigned char canonical_map[] = {
+          0xa2, 0x63, 0x41, 0x6d, 0x74, 0x21, 0x63, 0x46, 0x75, 0x6e, 0xf5};
+      static const unsigned char bad_break[] = {0xff};
+      const char *needles[] = {"\"equivalent\":false", "\"kind\":\"type_mismatch\""};
+      canon_result *cbor_result;
+      size_t cbor_len = 0;
+      const char *cbor_data;
+      cbor_result = canon_cbor_canonical_form((const char *)indefinite_map,
+                                              sizeof(indefinite_map));
+      cbor_data = ok_data(cbor_result, &cbor_len, "cbor canonical form");
+      if (cbor_data != NULL) {
+        CHECK(cbor_len == sizeof(canonical_map));
+        CHECK(cbor_len == sizeof(canonical_map) &&
+              memcmp(cbor_data, canonical_map, cbor_len) == 0);
+      }
+      canon_result_free(cbor_result);
+
+      equal = -1;
+      status = canon_cbor_equivalent((const char *)indefinite_map,
+                                     sizeof(indefinite_map),
+                                     (const char *)canonical_map,
+                                     sizeof(canonical_map), &equal);
+      CHECK(status == CANON_OK && equal == 1);
+
+      expect_error(canon_cbor_canonical_form((const char *)bad_break,
+                                             sizeof(bad_break)),
+                   CANON_ERROR_PARSE, "cbor stray break");
+
+      expect_ok_contains(
+          canon_cbor_diff("\x01", 1, "\xf9\x3c\x00", 3), needles, 2,
+          "cbor diff integer vs float");
+    }
   }
 
   /* -- accessors and free semantics on NULL ----------------------------- */

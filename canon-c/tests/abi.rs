@@ -8,6 +8,7 @@ use std::ptr;
 
 use canon::{
     canon_abi_version, canon_canonical_bytes, canon_canonical_digest, canon_canonical_form,
+    canon_cbor_canonical_digest, canon_cbor_canonical_form, canon_cbor_diff, canon_cbor_equivalent,
     canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_last_error, canon_merge,
     canon_merge_generate, canon_merge_patch, canon_patch_apply, canon_patch_generate,
     canon_result_data, canon_result_free, canon_result_len, canon_result_status,
@@ -536,4 +537,167 @@ fn null_result_accessors_and_frees() {
     assert!(canon_result_data(ptr::null(), ptr::null_mut()).is_null());
     canon_result_free(ptr::null_mut());
     canon_string_free(ptr::null_mut());
+}
+
+fn result_bytes(result: *mut CanonResult) -> Vec<u8> {
+    assert!(!result.is_null(), "result handle is NULL");
+    assert_eq!(canon_result_status(result), CanonStatus::Ok);
+    let mut len = 0usize;
+    let data = canon_result_data(result, &mut len);
+    assert!(!data.is_null());
+    assert_eq!(canon_result_len(result), len);
+    let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec();
+    assert_eq!(
+        unsafe { *data.add(len) },
+        0,
+        "payload is NUL-terminated at len"
+    );
+    canon_result_free(result);
+    bytes
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    (0..clean.len() / 2)
+        .map(|index| u8::from_str_radix(&clean[index * 2..index * 2 + 2], 16).expect("hex"))
+        .collect()
+}
+
+#[test]
+fn cbor_deterministic_surface() {
+    // RFC 8949 Appendix A: {_ "Fun": true, "Amt": -2} ->
+    // { "Amt": -2, "Fun": true } in bytewise key order.
+    let indefinite = hex_bytes("bf6346756ef563416d7421ff");
+    let canonical = hex_bytes("a263416d74216346756ef5");
+
+    let form = canon_cbor_canonical_form(
+        indefinite.as_ptr().cast::<std::ffi::c_char>(),
+        indefinite.len(),
+    );
+    assert_eq!(result_bytes(form), canonical);
+
+    // The canonical bytes are a fixed point.
+    let fixed = canon_cbor_canonical_form(
+        canonical.as_ptr().cast::<std::ffi::c_char>(),
+        canonical.len(),
+    );
+    assert_eq!(result_bytes(fixed), canonical);
+
+    // Digest of the canonical bytes matches the canonical digest.
+    let digest_a = canon_cbor_canonical_digest(
+        indefinite.as_ptr().cast::<std::ffi::c_char>(),
+        indefinite.len(),
+    );
+    let digest_b = canon_cbor_canonical_digest(
+        canonical.as_ptr().cast::<std::ffi::c_char>(),
+        canonical.len(),
+    );
+    let digest = String::from_utf8(result_bytes(digest_a)).expect("hex digest");
+    assert_eq!(
+        digest,
+        String::from_utf8(result_bytes(digest_b)).expect("hex")
+    );
+    assert_eq!(digest.len(), 64);
+    assert!(digest
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+    // Equivalence over the data model: order-insensitive map, distinct
+    // integer and float types.
+    let mut equal: c_int = -1;
+    let status = canon_cbor_equivalent(
+        indefinite.as_ptr().cast::<std::ffi::c_char>(),
+        indefinite.len(),
+        canonical.as_ptr().cast::<std::ffi::c_char>(),
+        canonical.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+
+    let int_one = [0x01u8];
+    let float_one = hex_bytes("f93c00");
+    equal = -1;
+    let status = canon_cbor_equivalent(
+        int_one.as_ptr().cast::<std::ffi::c_char>(),
+        int_one.len(),
+        float_one.as_ptr().cast::<std::ffi::c_char>(),
+        float_one.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 0);
+
+    // Structured diff JSON.
+    let first = hex_bytes("a26161820102616203");
+    let second = hex_bytes("a26161830104056163f5");
+    let diff = canon_cbor_diff(
+        first.as_ptr().cast::<std::ffi::c_char>(),
+        first.len(),
+        second.as_ptr().cast::<std::ffi::c_char>(),
+        second.len(),
+    );
+    let diff_text = String::from_utf8(result_bytes(diff)).expect("JSON text");
+    let parsed: serde_json::Value = serde_json::from_str(&diff_text).expect("diff JSON");
+    assert_eq!(parsed["equivalent"], serde_json::Value::Bool(false));
+    let kinds: Vec<&str> = parsed["differences"]
+        .as_array()
+        .expect("differences array")
+        .iter()
+        .map(|entry| entry["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["value_mismatch", "extra_node", "missing_node", "extra_node"]
+    );
+    assert_eq!(parsed["differences"][0]["path"], "/a/1");
+
+    // Binary payloads pass through untouched (embedded NUL bytes included).
+    let binary = hex_bytes("4400010203");
+    let form = canon_cbor_canonical_form(binary.as_ptr().cast::<std::ffi::c_char>(), binary.len());
+    assert_eq!(result_bytes(form), binary);
+}
+
+#[test]
+fn cbor_refusals_and_argument_checks() {
+    // Malformed CBOR is a parse error.
+    let break_only = [0xffu8];
+    let result = canon_cbor_canonical_form(break_only.as_ptr().cast(), break_only.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    // Empty input (NULL with length 0) is malformed CBOR.
+    let result = canon_cbor_canonical_form(ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    // Duplicate map keys and hazard-limit depth are parse errors.
+    let duplicate = hex_bytes("a201010102");
+    let result = canon_cbor_canonical_form(duplicate.as_ptr().cast(), duplicate.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    let mut deep = vec![0x81u8; canon_rs::cbor::MAX_DEPTH + 1];
+    deep.push(0x00);
+    let result = canon_cbor_canonical_form(deep.as_ptr().cast(), deep.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    // NULL with non-zero length is an invalid argument.
+    let result = canon_cbor_canonical_form(ptr::null(), 1);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+
+    let mut equal: c_int = -1;
+    let status = canon_cbor_equivalent(ptr::null(), 0, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::Parse);
+    let status = canon_cbor_equivalent(ptr::null(), 1, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::InvalidArgument);
+    let one = [0x00u8];
+    let status = canon_cbor_equivalent(
+        one.as_ptr().cast(),
+        1,
+        one.as_ptr().cast(),
+        1,
+        ptr::null_mut(),
+    );
+    assert_eq!(status, CanonStatus::InvalidArgument);
+
+    let result = canon_cbor_diff(ptr::null(), 1, ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
 }

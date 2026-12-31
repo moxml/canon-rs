@@ -13,7 +13,9 @@ use crate::stream::{CanonicalStream as RsCanonicalStream, DigestStream as RsDige
 use crate::{
     canonical_bytes as rs_canonical_bytes, canonical_digest as rs_canonical_digest,
     canonical_form_with as rs_canonical_form_with, canonicalize_exclusive_with,
-    canonicalize_subset, diff_with_profile, equivalent_with_profile,
+    canonicalize_subset, cbor_canonical_digest as rs_cbor_canonical_digest,
+    cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
+    cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize as rs_jcs_canonicalize, ruby_canonical_digest as rs_ruby_canonical_digest,
     ruby_canonical_form as rs_ruby_canonical_form, semantic_diff_json_with_options,
     semantic_equivalent_with_options, CanonicalizeOptions, ComparisonResult, DiffValue, Error,
@@ -549,6 +551,53 @@ pub fn merge(format: &str, base: &str, ours: &str, theirs: &str) -> Result<Strin
         "merged": result.merged.as_str(),
         "clean": result.clean,
         "conflicts": conflicts,
+    })
+    .to_string())
+}
+
+// -- deterministic CBOR (RFC 8949 Section 4.2.1) ---------------------------
+
+/// RFC 8949 Section 4.2.1 deterministic encoding of any well-formed CBOR
+/// input.
+#[wasm_bindgen]
+pub fn cbor_canonical_form(input: &[u8]) -> Result<Vec<u8>, JsError> {
+    rs_cbor_canonical_form(input).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex digest of the deterministic encoding of a CBOR
+/// document.
+#[wasm_bindgen]
+pub fn cbor_canonical_digest(input: &[u8]) -> Result<String, JsError> {
+    rs_cbor_canonical_digest(input).map_err(js_err)
+}
+
+/// True when two CBOR documents share one canonical form.
+#[wasm_bindgen]
+pub fn cbor_equivalent(first: &[u8], second: &[u8]) -> Result<bool, JsError> {
+    rs_cbor_equivalent(first, second).map_err(js_err)
+}
+
+/// Structured CBOR comparison as JSON text: `equivalent` and
+/// `differences` (each `path`, `kind`, `message`, `value_a`, `value_b`).
+#[wasm_bindgen]
+pub fn cbor_diff(first: &[u8], second: &[u8]) -> Result<String, JsError> {
+    let result = rs_cbor_diff(first, second).map_err(js_err)?;
+    let differences: Vec<serde_json::Value> = result
+        .differences
+        .iter()
+        .map(|difference| {
+            serde_json::json!({
+                "path": difference.path.as_str(),
+                "kind": difference.kind.as_str(),
+                "message": difference.message.as_str(),
+                "value_a": difference.value_a.as_deref(),
+                "value_b": difference.value_b.as_deref(),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "equivalent": result.equivalent,
+        "differences": differences,
     })
     .to_string())
 }

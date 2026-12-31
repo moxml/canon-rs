@@ -42,7 +42,18 @@
 //! detection. [`semantic_diff_json`] emits the Ruby semantic result
 //! shape; see the [`semantic`] module documentation for the algorithm,
 //! the JSON contract and the Ruby-parity ledger.
+//!
+//! # Deterministic CBOR
+//!
+//! [`cbor`] implements RFC 8949 Section 4.2.1 (core deterministic
+//! encoding) for the binary CBOR format: [`cbor_canonical_form`]
+//! (canonical bytes), [`cbor_canonical_digest`] (SHA-256 hex of the
+//! canonical bytes), [`cbor_equivalent`] and [`cbor_diff`] over the
+//! decoded data model. CBOR is binary, so it is exposed through these
+//! byte-slice functions (and the `cbor::` module) rather than the
+//! `&str`-based [`Format`] surface.
 
+pub mod cbor;
 mod compare;
 mod error;
 mod format;
@@ -62,6 +73,7 @@ mod yaml;
 /// The canon-rs crate version (`Cargo.toml`, e.g. `"0.1.6"`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use cbor::{CborDiffResult, CborDifference, CborDifferenceKind, CborValue};
 pub use compare::{
     AttributeOrder, AttributeValues, CommentsBehavior, CompareOptions, ComparisonResult,
     CustomMatchOptions, DiffCode, DiffValue, Difference, Dimension, ElementPosition,
@@ -271,6 +283,45 @@ pub fn parse_json(content: &str) -> Result<JsonValue> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_yaml(content: &str) -> Result<YamlValue> {
     yaml::parse(content)
+}
+
+/// RFC 8949 Section 4.2.1 deterministic encoding of any well-formed CBOR
+/// input (see the [`cbor`] module for the rules and limits).
+///
+/// # Errors
+///
+/// Returns a typed [`Error`] for malformed input.
+pub fn cbor_canonical_form(input: &[u8]) -> Result<Vec<u8>> {
+    cbor::canonical_form(input)
+}
+
+/// Lowercase SHA-256 hex digest of the deterministic encoding of a CBOR
+/// document.
+///
+/// # Errors
+///
+/// Returns a typed [`Error`] for malformed input.
+pub fn cbor_canonical_digest(input: &[u8]) -> Result<String> {
+    cbor::canonical_digest(input)
+}
+
+/// True when two CBOR documents are equivalent (same decoded data model,
+/// hence the same canonical form).
+///
+/// # Errors
+///
+/// Returns a typed [`Error`] for malformed input.
+pub fn cbor_equivalent(first: &[u8], second: &[u8]) -> Result<bool> {
+    cbor::equivalent(first, second)
+}
+
+/// Structured comparison of two CBOR documents over the data model.
+///
+/// # Errors
+///
+/// Returns a typed [`Error`] for malformed input.
+pub fn cbor_diff(first: &[u8], second: &[u8]) -> Result<CborDiffResult> {
+    cbor::diff(first, second)
 }
 
 /// True when `first` and `second` are equivalent under the format's

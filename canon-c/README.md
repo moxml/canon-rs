@@ -120,6 +120,10 @@ example.exe
 | `canon_ruby_canonical_form(format, input, input_len)` | `canon_result *` | Ruby `Canon.format` parity (JSON: sorted pretty JSON) |
 | `canon_ruby_canonical_digest(format, input, input_len)` | `canon_result *` | Ruby `Canon.digest` parity |
 | `canon_jcs_canonicalize(input, input_len)` | `canon_result *` | RFC 8785 JCS canonicalization of JSON |
+| `canon_cbor_canonical_form(input, input_len)` | `canon_result *` | RFC 8949 Section 4.2.1 deterministic CBOR encoding (binary payload; raw-byte input) |
+| `canon_cbor_canonical_digest(input, input_len)` | `canon_result *` | SHA-256 hex digest of the canonical CBOR bytes |
+| `canon_cbor_equivalent(first, first_len, second, second_len, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
+| `canon_cbor_diff(first, first_len, second, second_len)` | `canon_result *` | CBOR diff as JSON text (`equivalent`, `differences`) |
 | `canon_equivalent(format, first, first_len, second, second_len, profile, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_diff(format, first, first_len, second, second_len, profile)` | `canon_result *` | Structured comparison as JSON text |
 | `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML) as JSON text |
@@ -138,7 +142,10 @@ example.exe
 `"yml"`), `"html"`, `"html4"`, `"html5"`, `"string"` (comparison-only).
 `profile` is a NUL-terminated comparison profile name (`"default"`,
 `"strict"`, `"rendered"`, `"spec_friendly"`, `"content_only"`, `"html4"`,
-`"html5"`); `NULL` or `""` selects `"default"`.
+`"html5"`); `NULL` or `""` selects `"default"`. The `canon_cbor_*`
+functions take raw `(pointer, length)` byte pairs (CBOR is binary, never
+validated as UTF-8); `canon_cbor_canonical_form` returns the canonical
+CBOR bytes as a binary payload.
 
 ## Memory and error model
 
