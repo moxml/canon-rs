@@ -1,0 +1,30 @@
+[package]
+name = "canon-wasi"
+version = "0.1.11"
+edition = "2021"
+rust-version = "1.85"
+description = "WASI command (wasm32-wasip1) over canon-rs — canonical forms, digests, equivalence and diff for sandboxed and edge invocation"
+license = "MIT"
+repository = "https://github.com/moxml/canon-rs"
+homepage = "https://www.moxml.org"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "canon-wasi"
+path = "src/main.rs"
+
+[dependencies]
+canon-rs = { path = ".." }
+serde_json = "1"
+
+[features]
+default = []
+# Compile the leptris engine from its bundled sources (the same lane
+# canon-c and the canon-py wheels use). The wasm32-wasip1 build always
+# needs it: there is no system engine to link dynamically.
+vendored = ["canon-rs/vendored"]
+
+[profile.release]
+opt-level = "s"
+strip = true

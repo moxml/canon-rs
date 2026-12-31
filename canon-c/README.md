@@ -242,6 +242,46 @@ in the patch layer's rendered canonical form (for JSON, Ruby canon's
 sorted pretty JSON; for XML, C14N 1.1 with comments; for YAML, the
 key-sorted canonical form).
 
+## Go via cgo
+
+Go reaches the same ABI through cgo. [`tests/go/main.go`](tests/go/main.go)
+includes `canon.h` with `#cgo` directives, links the shared library from
+`target/release`, and asserts the same corpus goldens as the C smoke
+test (canonical forms and digests, equivalence, diff JSON, error paths
+and last-error lifecycle):
+
+```go
+/*
+#cgo CFLAGS: -I${SRCDIR}/../../include
+#cgo LDFLAGS: -L${SRCDIR}/../../target/release -lcanon -Wl,-rpath,${SRCDIR}/../../target/release
+#include "canon.h"
+*/
+import "C"
+
+form := C.canon_canonical_form(cFormat, cInput, C.size_t(len(input)))
+status := C.canon_result_status(form)
+var length C.size_t
+data := C.canon_result_data(form, &length)
+text := C.GoStringN(data, C.int(length))
+C.canon_result_free(form)
+```
+
+Run it (the script builds canon-c with `--features vendored`, then runs
+`go run .` from `tests/go`):
+
+```bash
+canon-c/tests/go/run.sh
+canon-c/tests/go/run.sh --no-build   # reuse an existing build
+```
+
+The same recipe applies to any language with a C FFI: declare the header
+functions from `canon.h`, pass explicit byte lengths, read the payload
+with `canon_result_data`/`canon_result_len`, and free every handle with
+`canon_result_free` (and every `canon_last_error()` string with
+`canon_string_free`). Java reaches the library through JNI or the
+Foreign Function & Memory API, .NET through P/Invoke, PHP through FFI —
+all against the same `canon_*` symbols and `CANON_ABI_VERSION`.
+
 ## Smoke test and corpus
 
 The C smoke program [`tests/c/smoke.c`](tests/c/smoke.c) includes
@@ -262,14 +302,16 @@ pwsh canon-c/tests/c/run.ps1
 
 Both scripts build `canon-c` with `--features vendored`, compile
 `smoke.c` against `include/canon.h`, link the shared library, and run the
-program. Rust-side coverage of the same entry points lives in
-`tests/abi.rs` (`cargo test --features vendored` inside `canon-c`).
+program. The Go cgo smoke (`tests/go/run.sh`) drives the same ABI from Go.
+Rust-side coverage of the same entry points lives in `tests/abi.rs`
+(`cargo test --features vendored` inside `canon-c`).
 
 ## CI and release artifacts
 
 [`.github/workflows/c-abi.yml`](../.github/workflows/c-abi.yml) builds
-`canon-c` and runs the C smoke test on Ubuntu, macOS and Windows for pull
-requests touching `canon-c/`, `src/`, the manifests or the workflow.
+`canon-c` and runs the C smoke test on Ubuntu, macOS and Windows (plus the
+Go cgo smoke test on Ubuntu) for pull requests touching `canon-c/`,
+`src/`, the manifests or the workflow.
 
 On a published GitHub release it also packages and attaches the C ABI
 archives to the release:
@@ -294,6 +336,8 @@ release tag; the ABI version is checked at runtime with
   lands (moxml/canon#442).
 - The patch layer covers JSON, YAML (RFC 6902 / RFC 7396) and XML
   (RFC 5261); HTML has no patch layer.
-- `canon-c` is native-only. A WASI build and the remaining canon-rs
-  surfaces (exclusive C14N and subset C14N, streaming digest, semantic
-  diff) are follow-ups under moxml/canon#454 and moxml/canon-rs#21.
+- `canon-c` is native-only. The WASI command lives in
+  [`canon-wasi/`](../canon-wasi/README.md) and is built for
+  wasm32-wasip1. The remaining canon-rs surfaces (exclusive C14N and
+  subset C14N, streaming digest, semantic diff) are follow-ups under
+  moxml/canon#454 and moxml/canon-rs#21.

@@ -990,7 +990,9 @@ model:
   the browser through Emscripten's libc, which collides with leptris's
   freestanding wasm libc shim at link time, so every YAML surface in
   the bundle refuses explicitly (`yaml is not available in the wasm
-  bundle`) instead of degrading. Native and Python builds carry YAML.
+  bundle`) instead of degrading. The wasm32-wasip1 build (`canon-wasi`)
+  inherits the same target gate and refuses YAML the same way. Native
+  and Python builds carry YAML.
 * HTML comparison parses each document as a full engine document
   (`Document::parse_html`), while the Ruby comparator's fragment lane
   drops comments that follow ignored `html`/`body` start tags
@@ -1095,12 +1097,33 @@ semantic tree diff is not yet exposed through the C ABI).
 
 `.github/workflows/c-abi.yml` builds canon-c and runs the C smoke test
 (`canon-c/tests/c/smoke.c`, linked against the shared library) on Linux,
-macOS and Windows, and on a published release attaches
+macOS and Windows, runs the Go cgo smoke test (`canon-c/tests/go`) on
+Linux, and on a published release attaches
 `canon-c-<version>-<target>.tar.gz` (Linux/macOS: `canon.h`, shared and
 static libraries) or `.zip` (Windows: `canon.h`, `canon.dll`,
 `canon.dll.lib`, `canon.lib`) to the GitHub release. See
 [`canon-c/README.md`](canon-c/README.md) for the consumer guide, linking
 examples and the full API reference.
+
+### WASI command (`canon-wasi`)
+
+[`canon-wasi/`](canon-wasi/README.md) packages the contract as a
+`wasm32-wasip1` command for sandboxed and edge invocation: `canon-wasi
+canonicalize|digest|equivalent|diff <format> ...` over stdin or WASI
+preopens (XML, JSON and HTML; YAML is refused in every wasm32 build).
+The leptris engine compiles from its bundled C sources with wasi-sdk's
+clang (`--features vendored`), and `build.sh` supplies the empty `libm.a`
+placeholder WASI needs for leptris's `-lm` link directive:
+
+```bash
+WASI_SDK=/path/to/wasi-sdk-35.0-<host> canon-wasi/build.sh
+wasmtime run --dir=. canon-wasi/target/wasm32-wasip1/release/canon-wasi.wasm canonicalize xml doc.xml
+canon-wasi/tests/smoke.sh canon-wasi/target/wasm32-wasip1/release/canon-wasi.wasm
+```
+
+`.github/workflows/wasi.yml` builds the command, runs the smoke test
+under wasmtime (same corpus goldens as the C smoke test), and attaches
+`canon-wasi-<version>.wasm` to every GitHub release.
 
 ## Development
 
