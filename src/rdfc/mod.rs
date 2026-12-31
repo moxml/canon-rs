@@ -89,12 +89,15 @@
 //!
 //! # Out of scope
 //!
-//! * JSON-LD expansion to an RDF dataset (a separate stretch issue):
-//!   canon-rs canonicalizes N-Quads input only.
+//! * JSON-LD expansion to an RDF dataset: see the [`crate::jsonld`]
+//!   module, which expands JSON-LD 1.1 documents and feeds the
+//!   resulting dataset through this canonicalizer.
 //! * Alternative hash algorithms (RDFC-1.0 uses SHA-256; the W3C
 //!   `SHA384` test is not exercised).
-//! * JSON-LD `rdf:JSON` canonical literal normalization, generalized
-//!   RDF, and RDF-star (`<<...>>`) triple terms.
+//! * JSON-LD `rdf:JSON` canonical literal normalization in this module
+//!   (the [`crate::jsonld`] expansion emits RFC 8785 canonical
+//!   `rdf:JSON` literals before canonicalization), generalized RDF,
+//!   and RDF-star (`<<...>>`) triple terms.
 //!
 //! # Idempotence
 //!
@@ -238,6 +241,19 @@ pub fn canonicalize_with_identifiers(
         canonical_nquads,
         issued_identifiers,
     })
+}
+
+/// Canonicalizes an in-memory RDF dataset with RDFC-1.0, returning
+/// the relabeled dataset (blank nodes carry their canonical `c14nN`
+/// labels).
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Rdfc`] when the Hash N-Degree Quads work
+/// budget is exhausted (dataset poisoning defense).
+pub fn canonicalize_dataset(dataset: &Dataset, options: &RdfcOptions) -> Result<Dataset> {
+    let (quads, _issued) = canonicalize::canonicalize_dataset(dataset, options)?;
+    Ok(quads)
 }
 
 /// Lowercase SHA-256 hex digest of the canonical N-Quads form of an

@@ -9,7 +9,8 @@ use std::ptr;
 use canon::{
     canon_abi_version, canon_canonical_bytes, canon_canonical_digest, canon_canonical_form,
     canon_cbor_canonical_digest, canon_cbor_canonical_form, canon_cbor_diff, canon_cbor_equivalent,
-    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_jsonl_canonical_digest,
+    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_jsonld_canonical_digest,
+    canon_jsonld_canonical_rdf, canon_jsonld_equivalent, canon_jsonl_canonical_digest,
     canon_jsonl_canonical_form, canon_jsonl_digests, canon_jsonl_equivalent, canon_last_error,
     canon_merge, canon_merge_generate, canon_merge_options, canon_merge_patch, canon_patch_apply,
     canon_patch_generate, canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff,
@@ -1113,6 +1114,114 @@ fn multidoc_refusals_and_argument_checks() {
     // Empty YAML streams are zero documents: equivalent.
     let mut equal: c_int = -1;
     let status = canon_yaml_multidoc_equivalent(ptr::null(), 0, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+}
+
+#[test]
+fn jsonld_canonical_surface() {
+    let input = r#"{"@context":{"ex":"http://example.org/"},"@id":"http://example.org/a","ex:name":"Alice"}"#;
+    let expected = "<http://example.org/a> <http://example.org/name> \"Alice\" .\n";
+    let result = canon_jsonld_canonical_rdf(ptr_of(input), input.len());
+    assert_eq!(result_text(result), expected);
+
+    // Digest: SHA-256 hex of the canonical N-Quads.
+    let digest = String::from_utf8(result_bytes(canon_jsonld_canonical_digest(
+        ptr_of(input),
+        input.len(),
+    )))
+    .expect("hex digest");
+    assert_eq!(
+        digest,
+        "25004c257c0e7f52a66392c785deafc1d8e8826dfda0cc3796df1bce05b6cf00"
+    );
+
+    // Blank node relabeling and property reordering preserve equivalence.
+    let first = r#"{"@context":{"ex":"http://example.org/"},"ex:knows":{"@id":"_:a"},"ex:owner":{"ex:name":"Alice"}}"#;
+    let second = r#"{"ex:owner":{"ex:name":"Alice"},"ex:knows":{"@id":"_:z"},"@context":{"ex":"http://example.org/"}}"#;
+    let mut equal: c_int = -1;
+    let status = canon_jsonld_equivalent(
+        ptr_of(first),
+        first.len(),
+        ptr_of(second),
+        second.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+
+    let changed = r#"{"@context":{"ex":"http://example.org/"},"ex:knows":{"@id":"_:a"},"ex:owner":{"ex:name":"Bob"}}"#;
+    equal = -1;
+    let status = canon_jsonld_equivalent(
+        ptr_of(first),
+        first.len(),
+        ptr_of(changed),
+        changed.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 0);
+}
+
+#[test]
+fn jsonld_refusals_and_argument_checks() {
+    // Malformed JSON and invalid JSON-LD are parse-level refusals.
+    let malformed = "{not json";
+    let result = canon_jsonld_canonical_rdf(ptr_of(malformed), malformed.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    let invalid = r#"{"@context":{"ex":"http://example.org/"},"ex:bad":{"@value":"x","@id":"http://example.org/i"}}"#;
+    let result = canon_jsonld_canonical_rdf(ptr_of(invalid), invalid.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    // Remote contexts are refused: the C ABI has no context loader.
+    let remote = r#"{"@context":"https://example.org/ctx.jsonld","@id":"http://example.org/a"}"#;
+    let result = canon_jsonld_canonical_rdf(ptr_of(remote), remote.len());
+    let (status, message) = result_error(result);
+    assert_eq!(status, CanonStatus::Parse);
+    assert!(message.contains("remote context refused"), "{message}");
+
+    // Empty input (NULL with length 0) is the empty text: not a JSON
+    // document, so the JSON parser refuses it like any malformed input.
+    let result = canon_jsonld_canonical_rdf(ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+    let result = canon_jsonld_canonical_digest(ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    let invalid_utf8 = [0xffu8];
+    let result = canon_jsonld_canonical_rdf(invalid_utf8.as_ptr().cast(), invalid_utf8.len());
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+    let result = canon_jsonld_canonical_rdf(ptr::null(), 1);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+
+    let good = r#"{"@id":"http://example.org/a"}"#;
+    let mut equal: c_int = -1;
+    let status = canon_jsonld_equivalent(
+        ptr_of(good),
+        good.len(),
+        ptr_of(good),
+        good.len(),
+        ptr::null_mut(),
+    );
+    assert_eq!(status, CanonStatus::InvalidArgument);
+    let status = canon_jsonld_equivalent(ptr::null(), 1, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::InvalidArgument);
+    let empty_doc = "{}";
+    let status = canon_jsonld_equivalent(
+        ptr::null(),
+        0,
+        ptr_of(empty_doc),
+        empty_doc.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Parse);
+    let status = canon_jsonld_equivalent(
+        ptr_of(empty_doc),
+        empty_doc.len(),
+        ptr_of(empty_doc),
+        empty_doc.len(),
+        &mut equal,
+    );
     assert_eq!(status, CanonStatus::Ok);
     assert_eq!(equal, 1);
 }

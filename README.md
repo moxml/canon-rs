@@ -6,8 +6,10 @@ canonical-equivalence comparison with structured differences for XML, JSON,
 YAML, TOML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
 MOVE operations) — byte-identical to the Ruby `canon` gem — RFC 8949
 Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
-diff), and W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
-N-Quads, digest, equivalence and diff for N-Quads datasets, plus
+diff), W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
+N-Quads, digest, equivalence and diff for N-Quads datasets, JSON-LD 1.1
+expansion to an RDF dataset with RDFC-1.0 canonicalization (offline static
+context loader, hazard limits, CBOR-LD 1.0 tracking hook), plus
 multi-document stream canonicalization for YAML multi-document streams
 and JSON Lines. It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
@@ -134,6 +136,11 @@ equivalence (`rdfc_equivalent`) and diff (`rdfc_diff`) are functions on
 the `canon_rs::rdfc` module — see "RDF Dataset Canonicalization 1.0
 (RDFC-1.0)" below.
 
+JSON-LD 1.1 documents enter the same RDFC-1.0 lane through the
+`canon_rs::jsonld` module and three crate-root functions —
+`jsonld_canonical_rdf`, `jsonld_canonical_digest`, `jsonld_equivalent` —
+see "JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness" below.
+
 `ruby_canonical_form(format, content)` / `ruby_canonical_digest(format, content)`
 expose exact `Canon.format` / `Canon.digest` parity for the three
 formatter formats (XML, JSON, YAML).
@@ -227,6 +234,9 @@ a time):
 | `rdfc_canonical_digest(input: string): string` | SHA-256 hex of the canonical N-Quads |
 | `rdfc_equivalent(first: string, second: string): boolean` | RDF dataset isomorphism (canonical-form equality) |
 | `rdfc_diff(first: string, second: string): string` | Dataset diff as JSON text (`equivalent`, `differences`) |
+| `jsonld_canonical_rdf(input: string): string` | JSON-LD 1.1 expansion to RDF, RDFC-1.0 canonical N-Quads (default options; remote contexts refused) |
+| `jsonld_canonical_digest(input: string): string` | SHA-256 hex of the canonical N-Quads |
+| `jsonld_equivalent(first: string, second: string): boolean` | JSON-LD dataset isomorphism (canonical-form equality) |
 
 YAML is refused in the bundle (`DigestStream` / `CanonicalStream` with
 `"yaml"` throw the same `yaml is not available in the wasm bundle` JS
@@ -1115,10 +1125,10 @@ escaped and native spellings). Malformed input returns
 term equality is lexical, so `"01"^^xsd:integer` and `"1"^^xsd:integer`
 are distinct); IRIs and datatypes are untouched; language tags are
 preserved as written (RDFC-1.0 leaves `xx-YY` vs `xx-yy` case folding to
-the user community). Out of scope: JSON-LD expansion to an RDF dataset
-(a separate stretch issue), alternative hash algorithms (the W3C
+the user community). Out of scope: alternative hash algorithms (the W3C
 `test075` is marked `SHA384` and is skipped), generalized RDF and
-RDF-star triple terms.
+RDF-star triple terms. JSON-LD 1.1 expansion to an RDF dataset is the
+[`jsonld`](#jsonld-11-expansion-and-cbor-ld-10-readiness) module.
 
 **Equivalence and diff**: two datasets are equivalent exactly when their
 canonical N-Quads are identical, so `rdfc_equivalent` agrees with
@@ -1232,6 +1242,137 @@ ships without the TOML engine: `Format::Toml` refuses with
 `Error::UnsupportedFormat` there (like YAML). The TOML lane has no
 incremental streaming parser: `digest_io` / `canonicalize_io` buffer the
 document and canonicalize at finish (as HTML).
+### JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness
+
+The `canon_rs::jsonld` module expands JSON-LD 1.1 documents to an RDF
+dataset and canonicalizes the result under RDFC-1.0. JSON-LD has no
+`Format` variant; the surface is the `canon_rs::jsonld` module and three
+crate-root functions:
+
+```rust
+use std::collections::BTreeMap;
+use canon_rs::jsonld::{self, cbor_ld, JsonLdOptions, RdfDirection};
+use canon_rs::{jsonld_canonical_digest, jsonld_canonical_rdf, jsonld_equivalent};
+
+let doc = r#"{
+    "@context": {"ex": "http://example.org/"},
+    "@id": "http://example.org/a",
+    "ex:name": "Alice"
+}"#;
+
+// RDFC-1.0 canonical N-Quads of the expanded dataset.
+let canonical = jsonld_canonical_rdf(doc)?;
+assert_eq!(
+    canonical,
+    "<http://example.org/a> <http://example.org/name> \"Alice\" .\n"
+);
+
+// SHA-256 hex of the canonical N-Quads bytes.
+let digest = jsonld_canonical_digest(doc)?;
+assert_eq!(
+    digest,
+    "25004c257c0e7f52a66392c785deafc1d8e8826dfda0cc3796df1bce05b6cf00"
+);
+
+// Dataset equivalence: blank node labels and property order do not matter.
+let reordered = r#"{"@id":"http://example.org/a","@context":{"ex":"http://example.org/"},"ex:name":"Alice"}"#;
+assert!(jsonld_equivalent(doc, reordered)?);
+
+// The expanded dataset of quads.
+let dataset = jsonld::expand(doc)?;
+assert_eq!(dataset.quads.len(), 1);
+
+// Offline static context loader (no network access by default).
+let remote = r#"{"@context":"https://example.org/ctx.jsonld","@id":"http://example.org/a","name":"Alice"}"#;
+let mut contexts = BTreeMap::new();
+contexts.insert(
+    "https://example.org/ctx.jsonld".to_string(),
+    r#"{"@context":{"name":"http://example.org/name"}}"#.to_string(),
+);
+let options = JsonLdOptions { contexts, ..JsonLdOptions::default() };
+let canonical = jsonld::canonical_rdf_with(remote, &options)?;
+assert!(jsonld::canonical_rdf(remote).is_err()); // refused: no loader
+
+// Direction output modes.
+let directed = r#"{"http://example.org/label":{"@value":"no language","@direction":"rtl"}}"#;
+let options = JsonLdOptions {
+    rdf_direction: RdfDirection::I18nDatatype,
+    ..JsonLdOptions::default()
+};
+assert!(jsonld::canonical_rdf_with(directed, &options)?.contains("i18n#_rtl"));
+
+// CBOR-LD 1.0 is not standardized yet (expected Q1 2027): the hook refuses.
+assert!(!cbor_ld::available());
+assert!(cbor_ld::decode(&[0]).is_err());
+```
+
+Surface: `jsonld::expand` / `expand_with` / `expand_with_loader` (the
+`rdfc::Dataset`), `jsonld::canonical_rdf` / `canonical_rdf_with` /
+`canonical_rdf_with_loader`, `jsonld::canonical_digest` / `canonical_digest_with`
+/ `canonical_digest_with_loader`, `jsonld::equivalent` / `equivalent_with` /
+`equivalent_with_loader`, `jsonld::JsonLdOptions`, `jsonld::RdfDirection`,
+`jsonld::MAX_DEPTH`, `jsonld::MAX_NODES`, `jsonld::MAX_QUADS`,
+`jsonld::MAX_CONTEXT_DEPTH` and `jsonld::cbor_ld` (`SPEC_STATUS`,
+`available`, `decode`, `encode`). The wasm face exports
+`jsonld_canonical_rdf`, `jsonld_canonical_digest` and `jsonld_equivalent`;
+the C ABI exports `canon_jsonld_canonical_rdf`,
+`canon_jsonld_canonical_digest` and `canon_jsonld_equivalent`.
+
+**Supported surface** — W3C JSON-LD 1.1 Processing Algorithms and API
+Expansion Algorithm (Section 5.1) and Deserialize JSON-LD to RDF
+Algorithm (Section 8.1): `@context` processing (`@base`, `@vocab`,
+`@language`, `@direction`, `@version`, `@import`, `@propagate`,
+`@protected`); term definitions (`@id`, `@type` including `@json`/`@id`/
+`@vocab`/`@none`, `@reverse`, `@container` with `@list`/`@set`/`@index`/
+`@language`/`@id`/`@type`/`@graph` and legal combinations, `@index`
+property-valued indexes, `@language`, `@direction`, `@nest`, `@prefix`,
+scoped contexts); `@id`/`@type`/`@value`/`@graph`/`@list`/`@set`/
+`@reverse`/`@included`/`@nest`; top-level `@graph` unwrapping; named
+graphs; list-to-RDF (`rdf:first`/`rdf:rest`/`rdf:nil`); native values in
+canonical XSD lexical form (Section 8.6: `1.0` -> `"1"^^xsd:integer`,
+`5.3` -> `"5.3E0"^^xsd:double`, `1e21` -> `"1.0E21"^^xsd:double`, zero
+`0.0E0`); `@json` literals in RFC 8785 JCS canonical form;
+`i18n-datatype` and `compound-literal` `@direction` output; the toRDF
+well-formedness filter; deterministic blank node labels (`_:b0`,
+`_:b1`, ... then RDFC-1.0 `_:c14n0`, `_:c14n1`, ...).
+
+**Offline context loader** — remote contexts (`@context` URL strings and
+`@import`) are never fetched over the network. They are resolved against
+the document base URL and looked up in `JsonLdOptions::contexts` (URL ->
+context document JSON text with a top-level `@context`); a miss returns
+`Error::JsonLdRemoteContext` ("remote context refused"). An explicit
+resolver closure can be supplied through the `*_with_loader` functions.
+
+**Hazard limits** — `jsonld::MAX_DEPTH` (128, `kind: "jsonld_depth"`),
+`jsonld::MAX_NODES` (1,000,000, `kind: "jsonld_nodes"`),
+`jsonld::MAX_QUADS` (1,000,000, `kind: "jsonld_quads"`) and
+`jsonld::MAX_CONTEXT_DEPTH` (16 remote-context chaining depth, the
+specification's context-overflow guard, `kind: "jsonld_context_depth"`),
+each configurable per call on `JsonLdOptions`.
+
+**CBOR-LD 1.0 readiness** — the W3C JSON-LD Working Group is expected to
+publish CBOR-LD 1.0 in Q1 2027. canon defines no CBOR-LD encoding ahead
+of the specification: `cbor_ld::SPEC_STATUS` records the tracking
+status, `cbor_ld::available()` is `false`, and `cbor_ld::decode` /
+`cbor_ld::encode` refuse with `Error::JsonLd` until a standards-based
+codec fills the hook. A decoded JSON-LD document enters
+`jsonld::canonical_rdf` unchanged.
+
+**Out of scope** — the JSON-LD 1.0 processing mode (`processingMode:
+json-ld-1.0`), framing, generalized RDF (blank node predicates are
+dropped, the 1.1 default), network document loading, compaction and
+flattening.
+
+Test vectors: `tests/jsonld.rs` drives the vendored W3C JSON-LD 1.1
+`toRdf` suite subset in `tests/fixtures/jsonld/` (upstream
+`w3c/json-ld-api` commit `fd4f7eb41f679fb73a54923143c473c3a1d06093`, 78
+tests, `PROVENANCE.md` and `LICENSE.md` alongside), the `@json` example
+of the specification, fixed SHA-256 digests of canonical N-Quads strings,
+and the loader, limit and refusal contracts. The optional
+`tests/jsonld_w3c.rs` full-suite runner (`CANON_JSONLD_W3C_TESTS=<tests
+dir>`) passes all 433 in-scope W3C `toRdf` evaluation tests (340
+positive, 93 negative; 35 excluded as syntax-only, JSON-LD 1.0
+processing mode or generalized RDF).
 
 ## Matched YAML subset
 

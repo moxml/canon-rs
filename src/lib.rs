@@ -83,6 +83,16 @@
 //! memory IO lanes (`yaml_multidoc_digest_io`,
 //! `yaml_multidoc_canonicalize_io`, `jsonl_digest_io`,
 //! `jsonl_canonicalize_io`) read from a `std::io::Read`.
+//!
+//! # JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness
+//!
+//! [`jsonld`] expands JSON-LD 1.1 documents to an RDF dataset and
+//! canonicalizes it under RDFC-1.0: [`jsonld_canonical_rdf`] (canonical
+//! N-Quads), [`jsonld_canonical_digest`] (SHA-256 hex) and
+//! [`jsonld_equivalent`], with a static offline context loader (no
+//! network by default), hazard limits and the [`jsonld::cbor_ld`]
+//! tracking hook for the W3C CBOR-LD 1.0 specification (expected Q1
+//! 2027).
 
 pub mod cbor;
 mod compare;
@@ -90,6 +100,7 @@ mod error;
 mod format;
 mod html;
 mod json;
+pub mod jsonld;
 pub mod merge;
 pub mod multidoc;
 pub mod patch;
@@ -528,6 +539,42 @@ pub fn rdfc_equivalent(first: &str, second: &str) -> Result<bool> {
 /// As [`rdfc_canonicalize`] for either input.
 pub fn rdfc_diff(first: &str, second: &str) -> Result<RdfcDiffResult> {
     rdfc::diff(first, second)
+}
+
+/// JSON-LD 1.1 expansion to RDF, canonicalized under RDFC-1.0: the
+/// canonical N-Quads form of a JSON-LD document (see the [`jsonld`]
+/// module for the supported surface, the offline context loader and
+/// the hazard limits).
+///
+/// # Errors
+///
+/// Returns [`Error::JsonParse`] / [`Error::JsonDuplicateKey`] for
+/// malformed JSON, [`Error::JsonLd`] for JSON-LD processing errors,
+/// [`Error::JsonLdRemoteContext`] for a remote context, and
+/// [`Error::SizeLimitExceeded`] / [`Error::Rdfc`] past the hazard
+/// limits.
+pub fn jsonld_canonical_rdf(input: &str) -> Result<String> {
+    jsonld::canonical_rdf(input)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical N-Quads form of a
+/// JSON-LD document's RDF dataset.
+///
+/// # Errors
+///
+/// As [`jsonld_canonical_rdf`].
+pub fn jsonld_canonical_digest(input: &str) -> Result<String> {
+    jsonld::canonical_digest(input)
+}
+
+/// True when two JSON-LD documents describe the same RDF dataset
+/// (identical RDFC-1.0 canonical N-Quads forms).
+///
+/// # Errors
+///
+/// As [`jsonld_canonical_rdf`] for either input.
+pub fn jsonld_equivalent(first: &str, second: &str) -> Result<bool> {
+    jsonld::equivalent(first, second)
 }
 
 /// True when `first` and `second` are equivalent under the format's
