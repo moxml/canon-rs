@@ -7,14 +7,16 @@ use std::path::PathBuf;
 use canon_rs::patch::{self, GeneratedPatch};
 use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, canonical_form_with,
-    canonicalize_exclusive_with, canonicalize_io, canonicalize_subset, compare, diff_with_profile,
-    digest_io, equivalent, equivalent_with_profile, jcs_canonicalize, jcs_serialize,
-    ruby_canonical_digest, ruby_canonical_form, semantic_diff_json_with_options, AttributeOrder,
-    AttributeValues, CanonicalizeOptions, CommentsBehavior, CompareOptions, CustomMatchOptions,
-    DiffCode, DiffValue, Dimension, Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue,
-    Profile, SemanticDiffOptions, TextBehavior, XmlMatchOptions,
+    canonicalize_exclusive_with, canonicalize_io, canonicalize_subset, cbor_canonical_digest,
+    cbor_canonical_form, compare, diff_with_profile, digest_io, equivalent,
+    equivalent_with_profile, jcs_canonicalize, jcs_serialize, rdfc_canonical_digest,
+    rdfc_canonicalize, ruby_canonical_digest, ruby_canonical_form, semantic_diff_json_with_options,
+    AttributeOrder, AttributeValues, CanonicalizeOptions, CommentsBehavior, CompareOptions,
+    CustomMatchOptions, DiffCode, DiffValue, Dimension, Error, ExclusiveC14nOptions, Format,
+    JsonNumber, JsonValue, Profile, SemanticDiffOptions, TextBehavior, XmlMatchOptions,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 fn fixture_path(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -255,6 +257,106 @@ fn streaming_digest_goldens_match_ruby_canon() {
             String::from_utf8(out).unwrap(),
             canonical_form(format, input).unwrap(),
             "{name}: streaming canonical form"
+        );
+    }
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "hex length is even: {text}");
+    (0..text.len() / 2)
+        .map(|index| {
+            u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                .unwrap_or_else(|_| panic!("invalid hex in {text}"))
+        })
+        .collect()
+}
+
+fn hex_string(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The deterministic CBOR identity section (RFC 8949 Section 4.2.1):
+/// JSON has no byte strings, so every row carries hex-encoded
+/// `input_hex` and `canonical_hex` plus the SHA-256 hex `digest` of the
+/// canonical bytes. The rows are re-derived with the released Ruby canon
+/// gem in `scripts/cross_runtime_identity.rb` and asserted here through
+/// the crate-root CBOR surface.
+#[test]
+fn cbor_canonical_goldens_match_ruby_canon() {
+    let gold = goldens();
+    let rows = gold["cbor_canonical"].as_object().unwrap();
+    assert!(rows.len() >= 12, "cbor_canonical corpus shrank");
+    for (name, case) in rows {
+        let input = hex_bytes(case["input_hex"].as_str().unwrap());
+        let expected_hex = case["canonical_hex"].as_str().unwrap();
+        let expected_digest = case["digest"].as_str().unwrap();
+        let canonical = cbor_canonical_form(&input)
+            .unwrap_or_else(|error| panic!("{name}: CBOR canonicalization failed: {error}"));
+        assert_eq!(
+            hex_string(&canonical),
+            expected_hex,
+            "{name}: canonical CBOR bytes"
+        );
+        let digest = cbor_canonical_digest(&input)
+            .unwrap_or_else(|error| panic!("{name}: CBOR digest failed: {error}"));
+        assert_eq!(digest, expected_digest, "{name}: CBOR canonical digest");
+        assert_eq!(
+            sha256_hex(&canonical),
+            expected_digest,
+            "{name}: digest is SHA-256 of the canonical bytes"
+        );
+        assert_eq!(
+            cbor_canonical_form(&canonical).unwrap(),
+            canonical,
+            "{name}: canonical CBOR is a fixed point"
+        );
+    }
+}
+
+/// The RDFC-1.0 identity section: every row carries UTF-8 N-Quads
+/// `input`, canonical N-Quads `canonical` and the SHA-256 hex `digest`
+/// of the canonical bytes; `error` rows (the W3C poison-clique negative
+/// test) must be refused. Re-derived with the released Ruby canon gem
+/// in `scripts/cross_runtime_identity.rb`.
+#[test]
+fn rdfc_canonical_goldens_match_ruby_canon() {
+    let gold = goldens();
+    let rows = gold["rdfc_canonical"].as_object().unwrap();
+    assert!(rows.len() >= 8, "rdfc_canonical corpus shrank");
+    for (name, case) in rows {
+        let input = case["input"].as_str().unwrap();
+        if case.get("error").is_some() {
+            let error = rdfc_canonicalize(input).expect_err("expected RDFC refusal");
+            assert!(
+                matches!(error, Error::Rdfc(_)),
+                "{name}: unexpected error variant {error:?}"
+            );
+            continue;
+        }
+        let expected = case["canonical"].as_str().unwrap();
+        let expected_digest = case["digest"].as_str().unwrap();
+        let canonical = rdfc_canonicalize(input)
+            .unwrap_or_else(|error| panic!("{name}: RDFC canonicalization failed: {error}"));
+        assert_eq!(canonical, expected, "{name}: canonical N-Quads");
+        let digest = rdfc_canonical_digest(input)
+            .unwrap_or_else(|error| panic!("{name}: RDFC digest failed: {error}"));
+        assert_eq!(digest, expected_digest, "{name}: RDFC canonical digest");
+        assert_eq!(
+            sha256_hex(canonical.as_bytes()),
+            expected_digest,
+            "{name}: digest is SHA-256 of the canonical N-Quads"
+        );
+        assert_eq!(
+            rdfc_canonicalize(&canonical).unwrap(),
+            canonical,
+            "{name}: canonical N-Quads are a fixed point"
         );
     }
 }
