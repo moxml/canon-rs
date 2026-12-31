@@ -11,9 +11,10 @@ use canon_rs::{
     cbor_canonical_form, compare, diff_with_profile, digest_io, equivalent,
     equivalent_with_profile, jcs_canonicalize, jcs_serialize, rdfc_canonical_digest,
     rdfc_canonicalize, ruby_canonical_digest, ruby_canonical_form, semantic_diff_json_with_options,
-    AttributeOrder, AttributeValues, CanonicalizeOptions, CommentsBehavior, CompareOptions,
-    CustomMatchOptions, DiffCode, DiffValue, Dimension, Error, ExclusiveC14nOptions, Format,
-    JsonNumber, JsonValue, Profile, SemanticDiffOptions, TextBehavior, XmlMatchOptions,
+    toml_canonical_digest, toml_canonical_form, AttributeOrder, AttributeValues,
+    CanonicalizeOptions, CommentsBehavior, CompareOptions, CustomMatchOptions, DiffCode, DiffValue,
+    Dimension, Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue, Profile,
+    SemanticDiffOptions, TextBehavior, XmlMatchOptions,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -357,6 +358,47 @@ fn rdfc_canonical_goldens_match_ruby_canon() {
             rdfc_canonicalize(&canonical).unwrap(),
             canonical,
             "{name}: canonical N-Quads are a fixed point"
+        );
+    }
+}
+
+/// The TOML identity section (moxml/canon#444): every row carries a
+/// TOML `input`, canonical TOML `canonical` and the SHA-256 hex
+/// `digest` of the canonical bytes; `error` rows must be refused with
+/// a typed parse error. Re-derived with `Canon::Toml` in
+/// `scripts/cross_runtime_identity.rb`.
+#[test]
+fn toml_canonical_goldens_match_ruby_canon() {
+    let gold = goldens();
+    let rows = gold["toml_canonical"].as_object().unwrap();
+    assert!(rows.len() >= 10, "toml_canonical corpus shrank");
+    for (name, case) in rows {
+        let input = case["input"].as_str().unwrap();
+        if case.get("error").is_some() {
+            let error = toml_canonical_form(input).expect_err("expected TOML refusal");
+            assert!(
+                matches!(error, Error::TomlParse(_)),
+                "{name}: unexpected error variant {error:?}"
+            );
+            continue;
+        }
+        let expected = case["canonical"].as_str().unwrap();
+        let expected_digest = case["digest"].as_str().unwrap();
+        let canonical = toml_canonical_form(input)
+            .unwrap_or_else(|error| panic!("{name}: TOML canonicalization failed: {error}"));
+        assert_eq!(canonical, expected, "{name}: canonical TOML");
+        let digest = toml_canonical_digest(input)
+            .unwrap_or_else(|error| panic!("{name}: TOML digest failed: {error}"));
+        assert_eq!(digest, expected_digest, "{name}: TOML canonical digest");
+        assert_eq!(
+            sha256_hex(canonical.as_bytes()),
+            expected_digest,
+            "{name}: digest is SHA-256 of the canonical TOML"
+        );
+        assert_eq!(
+            toml_canonical_form(&canonical).unwrap(),
+            canonical,
+            "{name}: canonical TOML is a fixed point"
         );
     }
 }
@@ -713,8 +755,9 @@ fn canonical_form_options_and_profiles() {
     assert_eq!("xml".parse::<Format>().unwrap(), Format::Xml);
     assert_eq!("JSON".parse::<Format>().unwrap(), Format::Json);
     assert_eq!("yml".parse::<Format>().unwrap(), Format::Yaml);
+    assert_eq!("toml".parse::<Format>().unwrap(), Format::Toml);
     assert!(matches!(
-        "toml".parse::<Format>().unwrap_err(),
+        "ini".parse::<Format>().unwrap_err(),
         Error::UnsupportedFormat(_)
     ));
 

@@ -141,7 +141,7 @@ impl MatchBy {
     pub fn parse(format: Format, spec: &str) -> Self {
         match format {
             Format::Xml | Format::Html | Format::Html4 | Format::Html5 => MatchBy::attribute(spec),
-            Format::Json | Format::Yaml | Format::String => MatchBy::key(spec),
+            Format::Json | Format::Yaml | Format::Toml | Format::String => MatchBy::key(spec),
         }
     }
 
@@ -824,6 +824,10 @@ pub fn semantic_diff_with_options(
     #[cfg(target_arch = "wasm32")]
     if format == Format::Yaml {
         return Err(crate::yaml_unavailable_in_wasm());
+    }
+    #[cfg(target_arch = "wasm32")]
+    if format == Format::Toml {
+        return Err(crate::toml_unavailable_in_wasm());
     }
 
     let (source_a, source_b) = if policy.canonicalize_first {

@@ -32,6 +32,7 @@ dependencies = [
  "leptris",
  "serde_json",
  "sha2",
+ "teptris",
  "yeptris",
 ]
 
@@ -301,6 +302,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "teptris"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e879186d2b27dbe518b0869281bbf1360b818396d9e9743347eaf3cf69ccb8"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

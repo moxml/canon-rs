@@ -190,6 +190,10 @@ pub(crate) fn build_tree(format: Format, content: &str) -> Result<Tree> {
         Format::Html | Format::Html4 | Format::Html5 => build_html_tree(content),
         Format::Json => build_json_tree(content),
         Format::Yaml => build_yaml_tree(content),
+        #[cfg(not(target_arch = "wasm32"))]
+        Format::Toml => build_toml_tree(content),
+        #[cfg(target_arch = "wasm32")]
+        Format::Toml => Err(crate::toml_unavailable_in_wasm()),
         Format::String => Err(Error::UnsupportedFormat(
             "string has no semantic tree (no element structure)".to_string(),
         )),
@@ -772,6 +776,124 @@ fn build_json_node(
             builder.leaf(
                 "value",
                 Some(json_value_to_s(other)),
+                attributes,
+                NodeKind::Value,
+                None,
+                String::new(),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TOML adapter
+// ---------------------------------------------------------------------------
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_toml_tree(content: &str) -> Result<Tree> {
+    let value = crate::toml::parse(content)?;
+    let mut builder = Builder::default();
+    let root = build_toml_node(&mut builder, &value, None);
+    Ok(finish_tree(builder, root))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_value_type(value: &crate::toml::TomlValue) -> &'static str {
+    use crate::toml::{TomlDatetimeKind, TomlValue};
+    match value {
+        TomlValue::String(_) => "string",
+        TomlValue::Integer(_) => "integer",
+        TomlValue::Float(_) => "float",
+        TomlValue::Boolean(_) => "boolean",
+        TomlValue::Datetime(datetime) => match datetime.kind {
+            TomlDatetimeKind::Offset => "offset_datetime",
+            TomlDatetimeKind::LocalDateTime => "local_datetime",
+            TomlDatetimeKind::Date => "date",
+            TomlDatetimeKind::LocalTime => "time",
+        },
+        TomlValue::Array(_) | TomlValue::Table(_) => "unknown",
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_scalar_to_s(value: &crate::toml::TomlValue) -> String {
+    use crate::toml::TomlValue;
+    match value {
+        TomlValue::String(text) => text.clone(),
+        TomlValue::Integer(number) => number.to_string(),
+        TomlValue::Float(number) => crate::util::ruby_float_to_s(*number),
+        TomlValue::Boolean(flag) => flag.to_string(),
+        TomlValue::Datetime(datetime) => datetime.to_string(),
+        TomlValue::Array(_) | TomlValue::Table(_) => crate::toml::value_text(value),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_toml_node(
+    builder: &mut Builder,
+    value: &crate::toml::TomlValue,
+    key: Option<&str>,
+) -> usize {
+    use crate::toml::TomlValue;
+    match value {
+        TomlValue::Table(entries) => {
+            let node = builder.push(SNode {
+                label: "object".to_string(),
+                value: None,
+                attributes: key_attr(key),
+                children: Vec::new(),
+                parent: None,
+                position: 0,
+                depth: 0,
+                kind: NodeKind::Object,
+                ws_context: false,
+                serialized: String::new(),
+                element_name: None,
+                path: String::new(),
+                xpath: String::new(),
+                weight: 0.0,
+                sig: 0,
+                loose_sig: 0,
+                tree_hash: 0,
+            });
+            for (child_key, child_value) in entries {
+                let child = build_toml_node(builder, child_value, Some(child_key));
+                builder.attach(node, child);
+            }
+            node
+        }
+        TomlValue::Array(items) => {
+            let node = builder.push(SNode {
+                label: "array".to_string(),
+                value: None,
+                attributes: key_attr(key),
+                children: Vec::new(),
+                parent: None,
+                position: 0,
+                depth: 0,
+                kind: NodeKind::Array,
+                ws_context: false,
+                serialized: String::new(),
+                element_name: None,
+                path: String::new(),
+                xpath: String::new(),
+                weight: 0.0,
+                sig: 0,
+                loose_sig: 0,
+                tree_hash: 0,
+            });
+            for (index, item) in items.iter().enumerate() {
+                let child = build_toml_node(builder, item, Some(&index.to_string()));
+                builder.attach(node, child);
+            }
+            node
+        }
+        other => {
+            let mut attributes = key_attr(key);
+            attributes.push(("type".to_string(), toml_value_type(other).to_string()));
+            builder.leaf(
+                "value",
+                Some(toml_scalar_to_s(other)),
                 attributes,
                 NodeKind::Value,
                 None,

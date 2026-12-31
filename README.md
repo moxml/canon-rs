@@ -3,7 +3,7 @@
 ``canon-rs` is the Rust runtime of the [canon](https://github.com/moxml/canon)
 contract: canonical forms, canonical SHA-256 digests, and
 canonical-equivalence comparison with structured differences for XML, JSON,
-YAML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
+YAML, TOML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
 MOVE operations) — byte-identical to the Ruby `canon` gem — RFC 8949
 Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
 diff), and W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
@@ -86,6 +86,11 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
   `yeptris::json` value parser is not used for JCS: RFC 8785 requires
   exact number-token preservation, duplicate-key refusal, and
   lone-surrogate refusal, which a generic value model discards.
+* **TOML** — `teptris` crate (libteptris, the TOML 1.1 parser/emitter —
+  the same engine the Ruby gem `teptris` binds for `Canon::Toml`):
+  parsing into `TomlValue` and the TOML 1.1 permissive grammar. Canonical
+  TOML emission, comparison and the canonical digest are canon-rs's own,
+  shared byte-for-byte with Ruby `Canon::Toml`.
 * **HTML** — the `leptris` crate's HTML engine lane
   (`Document::parse_html`, WHATWG HTML5 parsing — the same default as the
   Ruby gem's `Html::DataModel.engine_html_parse`, implied `<head>` and
@@ -110,6 +115,7 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
 | `Xml` | Inclusive C14N 1.1 via the `leptris` crate (`with_comments` toggle) | SHA-256 of the C14N form — matches `Canon.digest_xml` | Whitespace-only runs drop only as indentation between elements (canon's own port of Ruby `WhitespacePolicy.prune_ignorable_blanks`: a blank run survives as an element's only child, after a text sibling, or when the element's first kept child is text (libxml2 areBlanks), and `xml:space="preserve"` suspends the drop until `xml:space="default"`). CDATA is escaped as text and its whitespace is literal. Relative namespace URIs are refused with `Error::XmlRelativeNamespaceUri`. |
 | `Json` | RFC 8785 JCS matching `Canon::Json::JCS` | SHA-256 of the JCS form | UTF-16 code-unit key sort, ES6 number serialization, RFC 8785 §3.2.2.2 escapes, `-0.0` → `0`, duplicate-key / lone-surrogate / `> 2^53` integer / non-finite refusals. |
 | `Yaml` | Deterministic key-sorted YAML matching `Canon::Formatters::YamlFormatter` | SHA-256 of the YAML form — matches `Canon.digest_yaml` | Parsed on the `yeptris` DOM; see "Engines" and "Matched YAML subset" below. |
+| `Toml` | Canon's deterministic canonical TOML 1.1 form matching Ruby `Canon::Toml` | SHA-256 of the canonical TOML — matches `Canon.toml_canonical_digest` | Parsed on the `teptris` engine; key-sorted `[table]` / `[[array-of-tables]]` sections, normalized surface forms, canonical scalars; see "TOML 1.1 canonical form" below. |
 | `String` | — (comparison-only format, matching Ruby Canon's `:string`) | — | Equivalence is exact string equality; `canonical_form` returns `Error::UnsupportedFormat`. |
 | `Html` / `Html4` / `Html5` | `Canon::Formatters::HtmlFormatter` semantics on the `leptris` HTML engine (XHTML input under `Html` follows the XML branch) | SHA-256 of the HTML form | Attribute sort, whitespace normalization (whitespace-sensitive: `pre`/`code`/`textarea`/`script`/`style`), block-element spacing. |
 
@@ -127,7 +133,8 @@ the `canon_rs::rdfc` module — see "RDF Dataset Canonicalization 1.0
 (RDFC-1.0)" below.
 
 `ruby_canonical_form(format, content)` / `ruby_canonical_digest(format, content)`
-expose exact `Canon.format` / `Canon.digest` parity for all three formats.
+expose exact `Canon.format` / `Canon.digest` parity for the three
+formatter formats (XML, JSON, YAML).
 Note that Ruby's JSON formatter (`JSON.pretty_generate` over key-sorted data)
 is distinct from RFC 8785 JCS, so for `Format::Json`,
 `canonical_digest(Format::Json, doc)` is the SHA-256 of the JCS form, while
@@ -182,6 +189,7 @@ completed (empty when none), and `finish()` returning the trailing bytes
 | `Json` | chunked RFC 8259 tokenizer emitting RFC 8785 JCS (`canonical_form(Format::Json)`) | bounded by the largest object (arrays and scalars stream) | identical bytes and refusals (duplicate keys, lone surrogates, non-finite numbers, `> 2^53` integers, trailing content); the streaming tokenizer enforces the engine's `MAX_DEPTH = 1000` nesting guard (Ruby `Canon::Digest::JsonStream::MAX_DEPTH`) while the in-memory recursive parser has no explicit guard |
 | `Yaml` | yeptris chunked event recorder → canon's canonical YAML emitter (key sort, anchors/aliases, merges); top-level sequence items stream, first document only | bounded by one document (the engine steps document-at-a-time) | identical bytes on the conformance corpus |
 | `Html` / `Html4` / `Html5` | no streaming lane: the input is read whole and the in-memory canonical form is produced at finish (Ruby `Canon::Digest.digest_io`'s fallback) | whole document | identical |
+| `Toml` | no streaming lane: the teptris engine parses a whole document, so the input is read whole and the in-memory canonical form is produced at finish | whole document | identical |
 | `String` | refused (`Error::UnsupportedFormat`) | — | — |
 
 The streaming JSON writer emits canon-rs's canonical JSON form (RFC 8785
@@ -530,7 +538,7 @@ formats over canon's canonical data model.
 use canon_rs::patch::{self, GeneratedPatch, PatchOperation, PatchValue};
 use canon_rs::Format;
 
-// RFC 6902 JSON Patch (JSON and YAML)
+// RFC 6902 JSON Patch (JSON, YAML and TOML)
 let patch = patch::generate(r#"{"a":1,"b":2}"#, r#"{"a":1,"b":3}"#, Format::Json)?;
 let GeneratedPatch::Operations(ops) = patch else { unreachable!() };
 assert_eq!(
@@ -550,12 +558,15 @@ assert_eq!(diff, "<diff>\n  <replace sel=\"doc/a/text()[1]\">2</replace>\n</diff
 let patched = patch::xml::apply("<doc><a>1</a></doc>", &diff)?;
 ```
 
-`generate` returns [`GeneratedPatch::Operations`] for JSON/YAML (an
+`generate` returns [`GeneratedPatch::Operations`] for JSON/YAML/TOML (an
 `Array` of `add`/`remove`/`replace`/`move` operations; a re-ordering is
 one `move`; values are carried as data and compared by the format's
-canonical equality — `1` vs `1.0` is a difference on both lanes, and the
-YAML lane never round-trips through JSON) and [`GeneratedPatch::Xml`] for
-XML. `apply` / `apply_ops` / `apply_data` accept the RFC 6902 operation
+canonical equality — `1` vs `1.0` is a difference on all three lanes, and
+the YAML and TOML lanes never round-trip through JSON) and
+[`GeneratedPatch::Xml`] for XML. TOML operations are JSON documents, so a
+TOML date-time cannot be carried in one: a patch that would have to emit
+a date-time is refused with `Error::PatchUnrepresentable`, while
+untouched date-times survive a patch unchanged. `apply` / `apply_ops` / `apply_data` accept the RFC 6902 operation
 set (`add`, `remove`, `replace`, `move`, `copy`, `test`, including the
 `/-` append token) and return the canonical form of the patched document:
 Ruby's sorted pretty JSON, canonical YAML, or C14N 1.1 XML with comments.
@@ -582,12 +593,13 @@ attempt to remove the document root.
 
 `canon_rs::merge` (re-exported as the function `canon_rs::merge(...)`)
 combines two divergent edits of a common base at the data-model level
-(moxml/canon#442, moxml/canon-rs#41, moxml/canon#478). JSON and YAML are
-merged over the canonical data model — RFC 6901 JSON Pointers and canon's
-canonical equality per format — so reformatting, key reordering and other
-canonical-equivalent differences are never conflicts. XML and HTML are
-merged over the element/attribute/text tree model (the RFC 5261 patch
-model) with XPath/selector conflict paths — see below.
+(moxml/canon#442, moxml/canon-rs#41, moxml/canon#478). JSON, YAML and
+TOML are merged over the canonical data model — RFC 6901 JSON Pointers
+and canon's canonical equality per format — so reformatting, key
+reordering and other canonical-equivalent differences are never
+conflicts. XML and HTML are merged over the element/attribute/text tree
+model (the RFC 5261 patch model) with XPath/selector conflict paths —
+see below.
 
 ```rust
 use canon_rs::merge::{self, ConflictReason, MergeOptions};
@@ -1017,6 +1029,80 @@ IRI escaping examples. The W3C poison-clique negative test (`test074`)
 is an `error: true` row both runtimes must refuse. `tests/conformance.rs`
 asserts the Rust surface against every row.
 
+### TOML 1.1 canonical form
+
+TOML is the configuration format of the Rust/Python/JS ecosystems and a
+genuine canonicalization problem: the same data has many surface forms —
+dotted keys vs `[table]` headers, inline tables vs standard tables,
+literal vs basic strings, integer/float lexical forms. `Format::Toml`
+parses TOML 1.1 through the `teptris` crate (the same engine the Ruby
+`teptris` gem binds for `Canon::Toml`) and emits canon's deterministic
+canonical TOML form (the full specification is
+`docs/_references/toml-canonical-form.adoc` in the Ruby canon
+repository):
+
+* every table's keys sort in Unicode code point order;
+* table-valued members are `[dotted.path]` sections (an empty table
+  included); non-empty arrays whose every element is a table are
+  `[[array-of-tables]]` sections; every other member is a `key = value`
+  line; tables inside arrays and inline tables are written inline
+  (`{k = v}`, keys sorted);
+* sections are separated by one blank line; the document ends with
+  exactly one newline; the empty document is the empty string;
+* keys are bare when they match `[A-Za-z0-9_-]+`, otherwise basic
+  strings;
+* strings are basic strings with canonical escapes (`\b \t \n \f \r \"
+  \\`, other C0 controls and U+007F as uppercase `\uXXXX`);
+* integers are decimal; floats use ECMAScript `Number::toString` (the
+  RFC 8785 JCS rule) with `.0` appended when the spelling has no
+  fraction or exponent; `nan`, `inf`, `-inf` for non-finite values;
+  `-0.0` normalizes to `0.0`;
+* date-times use uppercase `T`, always-present seconds, fractional
+  seconds trimmed of trailing zeros and `Z` for a zero offset.
+
+Comments and source formatting are discarded, and the canonical form uses
+only TOML 1.0-compatible syntax, so it is portable to every TOML 1.0
+parser (TOML 1.1 `\e`/`\xNN` escapes, optional seconds and
+newline/trailing-comma inline tables all normalize). Two documents are
+equivalent exactly when their canonical forms are equal: tables compare
+key-order-insensitively, arrays positionally, integers and floats are
+different types, all NaNs are equal, and date-times compare by kind and
+fields (`Z` equals `+00:00`; an instant written in two different offsets
+is two different values). `diff` reports the generic canon diff codes
+(`missing_hash_key`, `unequal_hash_key_order` under the strict profile,
+`unequal_types`, `unequal_primitives`, `unequal_array_lengths`) over
+data-model paths (`outer.inner`, `items[1]`, `(key order)`).
+
+```rust
+use canon_rs::{canonical_form, toml_diff, toml_equivalent, Format};
+
+let input = "b = 2\na = 1\n[t]\ny = 'v'\nx = 0x10\n";
+let canonical = canonical_form(Format::Toml, input)?;
+assert_eq!(canonical, "a = 1\nb = 2\n\n[t]\nx = 16\ny = \"v\"\n");
+
+// Surface forms of the same data compare equivalent.
+assert!(toml_equivalent("a = {b = 1}\n", "[a]\nb = 1\n")?);
+
+// Structured diff over the data model.
+let result = toml_diff("a = 1\n", "a = \"one\"\n")?;
+assert_eq!(result.differences[0].path, "a");
+assert_eq!(result.differences[0].code, canon_rs::DiffCode::UnequalTypes);
+```
+
+Surface: `Format::Toml` (canonical form, digest, `equivalent`, `diff`,
+streaming digest, `patch`, `merge`, semantic tree diff) and the
+`canon_rs::toml` module (`parse`, `canonical_form`, `value_text`,
+`TomlValue`, `TomlDatetime`) plus the crate-root `parse_toml`,
+`toml_canonical_form`, `toml_canonical_digest`, `toml_equivalent` and
+`toml_diff` shorthands. Hazard limits: nesting beyond
+`toml::MAX_DEPTH` (512, the engine's parse limit) is refused with
+`SizeLimitExceeded` (`toml_depth`), and documents past
+`toml::MAX_NODES` (1,000,000) values with `toml_nodes`. The wasm bundle
+ships without the TOML engine: `Format::Toml` refuses with
+`Error::UnsupportedFormat` there (like YAML). The TOML lane has no
+incremental streaming parser: `digest_io` / `canonicalize_io` buffer the
+document and canonicalize at finish (as HTML).
+
 ## Matched YAML subset
 
 Parsing follows Psych/YAML 1.1 plain-scalar resolution for the supported data
@@ -1069,20 +1155,26 @@ model:
   ([moxml/canon](https://github.com/moxml/canon)) is the contract; the
   Python wheels ([moxml/canon-py](https://github.com/moxml/canon-py))
   bind this crate through the `vendored` feature.
-* The wasm bundle carries no YAML: the yeptris engine only builds for
-  the browser through Emscripten's libc, which collides with leptris's
-  freestanding wasm libc shim at link time, so every YAML surface in
-  the bundle refuses explicitly (`yaml is not available in the wasm
-  bundle`) instead of degrading. The wasm32-wasip1 build (`canon-wasi`)
-  inherits the same target gate and refuses YAML the same way. Native
-  and Python builds carry YAML.
+* The wasm bundle carries no YAML and no TOML: the yeptris engine only
+  builds for the browser through Emscripten's libc, which collides with
+  leptris's freestanding wasm libc shim at link time, and the teptris
+  engine has no freestanding wasm build, so every YAML and TOML surface
+  in the bundle refuses explicitly (`yaml is not available in the wasm
+  bundle` / `toml is not available in the wasm bundle`) instead of
+  degrading. The wasm32-wasip1 build (`canon-wasi`) inherits the same
+  target gate and refuses YAML and TOML the same way. Native and Python
+  builds carry both.
+* TOML has no incremental streaming parser: `digest_io` / `canonicalize_io`
+  for `Format::Toml` buffer the document and canonicalize at finish (as
+  HTML does).
 * HTML comparison parses each document as a full engine document
   (`Document::parse_html`), while the Ruby comparator's fragment lane
   drops comments that follow ignored `html`/`body` start tags
   (moxml#389); trailing document-level comments can therefore differ
   from the Ruby gem's fragment quirk.
-* Structural three-way merge covers JSON and YAML. XML (element/selector
-  merge on the RFC 5261 patch model) and HTML are follow-ups
+* Structural three-way merge covers JSON, YAML and TOML. XML
+  (element/selector merge on the RFC 5261 patch model) and HTML are
+  follow-ups
   (moxml/canon#442) and currently return
   `Error::UnsupportedMergeFormat`. Arrays align by LCS/position; keyed
   array alignment by identity key is a follow-up.
@@ -1137,7 +1229,7 @@ refused like every YAML surface); it returns JSON text with `merged`,
 The streaming face is exposed as the `DigestStream` and `CanonicalStream`
 classes (`update` / `finish` chunked feed; see "Streaming" above).
 Refusals surface as JS errors carrying the typed error's message; the
-bundle ships without YAML (see Known limitations).
+bundle ships without YAML and TOML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
 release — the artifact [moxml/canon-ts](https://github.com/moxml/canon-ts)
 pins.
@@ -1214,14 +1306,15 @@ Three build lanes, all exercised by
 [CI](https://github.com/moxml/canon-rs/blob/main/.github/workflows/ci.yml):
 
 ```bash
-# 1. Engines linked dynamically — build libleptris and libyeptris first and
-#    point LEPTRIS_LIB_PATH / YEPTRIS_LIB_PATH at the shared libraries
-#    (on macOS also export DYLD_LIBRARY_PATH for the test binaries).
+# 1. Engines linked dynamically — build libleptris, libyeptris and
+#    libteptris first and point LEPTRIS_LIB_PATH / YEPTRIS_LIB_PATH /
+#    TEPTRIS_LIB_PATH at the shared libraries (on macOS also export
+#    DYLD_LIBRARY_PATH for the test binaries).
 cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 
-# 2. Vendored engines — `--features vendored` compiles both engines from
+# 2. Vendored engines — `--features vendored` compiles the engines from
 #    their bundled sources with nothing but a C compiler (the build the
 #    canon-py wheels use).
 cargo test --features vendored
@@ -1251,8 +1344,9 @@ C14N vectors, JSON JCS vectors and refusals, YAML canonical forms, digest
 stability pins, equivalence outcomes across profiles, structured diff
 outcomes, structured diff outcomes, the Ruby-derived `semantic_diff`
 corpus (operation streams, DiffNodes, matches and statistics), the
-deterministic CBOR (`cbor_canonical`, hex-encoded bytes) and RDFC-1.0
-(`rdfc_canonical`) identity sections, and the
+deterministic CBOR (`cbor_canonical`, hex-encoded bytes), RDFC-1.0
+(`rdfc_canonical`) and canonical TOML (`toml_canonical`) identity
+sections, and the
 RFC 6902/7396/5261 patch corpus (`patch_generate`, `patch_apply`,
 `merge_apply`, `merge_generate`). Structural-merge
 semantics, conflict shapes and seeded properties (commutativity of clean

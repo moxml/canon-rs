@@ -37,6 +37,10 @@ pub enum Error {
     /// YAML construct outside the supported canonical subset (see the
     /// README for the exact matched subset).
     YamlUnsupported(String),
+    /// Malformed TOML input: a TOML 1.1 grammar or semantic violation
+    /// reported by the teptris engine, with its 1-based line and
+    /// column.
+    TomlParse(String),
     /// Malformed CBOR input: a truncated item, invalid UTF-8 in a text
     /// string, reserved additional information, an invalid simple value,
     /// a break stop code outside an indefinite-length item, or trailing
@@ -98,10 +102,11 @@ pub enum Error {
     /// A configured size limit was exceeded (Ruby
     /// `Canon::SizeLimitExceededError`): the semantic tree diff's
     /// `max_node_count` guard, or a format hazard limit (`cbor_depth`,
-    /// `cbor_nodes`, `rdfc_quads`, `rdfc_depth`).
+    /// `cbor_nodes`, `rdfc_quads`, `rdfc_depth`, `toml_depth`,
+    /// `toml_nodes`).
     SizeLimitExceeded {
         /// Limit kind (`node_count`, `cbor_depth`, `cbor_nodes`,
-        /// `rdfc_quads`, `rdfc_depth`).
+        /// `rdfc_quads`, `rdfc_depth`, `toml_depth`, `toml_nodes`).
         kind: String,
         /// Actual observed size.
         actual: usize,
@@ -146,6 +151,7 @@ impl fmt::Display for Error {
             Error::YamlUnsupported(message) => {
                 write!(f, "unsupported YAML construct: {message}")
             }
+            Error::TomlParse(message) => write!(f, "TOML parse error: {message}"),
             Error::CborParse(message) => write!(f, "CBOR parse error: {message}"),
             Error::CborDuplicateKey(key) => {
                 write!(f, "CBOR duplicate map key: {key}")

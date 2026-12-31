@@ -3,12 +3,12 @@ name = "canon-rs"
 version = "0.1.11"
 edition = "2021"
 rust-version = "1.85"
-description = "Canonicalization and equivalence for XML, JSON, and YAML — the Rust runtime of the canon contract (canonical forms, canonical digests, semantic comparison)"
+description = "Canonicalization and equivalence for XML, JSON, YAML and TOML — the Rust runtime of the canon contract (canonical forms, canonical digests, semantic comparison)"
 license = "MIT"
 repository = "https://github.com/moxml/canon-rs"
 homepage = "https://www.moxml.org"
 readme = "README.md"
-keywords = ["xml", "json", "yaml", "canonicalization", "c14n"]
+keywords = ["xml", "json", "yaml", "toml", "canonicalization", "c14n"]
 categories = ["text-processing", "parser-implementations"]
 exclude = [".github/", "scripts/"]
 
@@ -24,7 +24,11 @@ sha2 = "0.10"
 # The YAML engine has no freestanding wasm build (its browser build
 # needs Emscripten's libc, which collides with leptris's wasm shim in
 # one module), so the wasm bundle refuses YAML and ships without it.
+# TOML rides teptris, which resolves libteptris at link time or
+# compiles its vendored snapshot (`vendored`); the wasm bundle ships
+# without it too and refuses TOML like YAML.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+teptris = "0.4.11"
 yeptris = "0.6.113"
 
 [dev-dependencies]
@@ -36,12 +40,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 
 [features]
 default = []
-# Compile the leptris and yeptris engines from their bundled sources
-# (cc — a C compiler is the only requirement; no cmake, no system
-# install, no LEPTRIS_LIB_PATH/YEPTRIS_LIB_PATH). The build every
-# binding that ships a self-contained artifact uses: the Python wheels
-# (moxml/canon-py).
-vendored = ["leptris/vendored", "yeptris/vendored"]
+# Compile the leptris, yeptris and teptris engines from their bundled
+# sources (cc — a C compiler is the only requirement; no cmake, no
+# system install, no LEPTRIS_LIB_PATH/YEPTRIS_LIB_PATH/TEPTRIS_LIB_PATH).
+# The build every binding that ships a self-contained artifact uses:
+# the Python wheels (moxml/canon-py).
+vendored = ["leptris/vendored", "teptris/vendored", "yeptris/vendored"]
 # The wasm-bindgen face (wasm32-unknown-unknown): leptris's freestanding
 # wasm build compiles the engine into the module with its own libc shim
 # (src/wasmface.rs exposes the contract). YAML is refused in the bundle:

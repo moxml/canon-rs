@@ -120,6 +120,26 @@ for (const [name, c] of Object.entries(corpus.json_formatter)) {
   check(`json_formatter/${name} digest`, ruby_canonical_digest("json", c.input), c.digest);
 }
 
+function refusesToml(label, fn) {
+  total++;
+  try {
+    fn();
+  } catch (error) {
+    const message = String(error);
+    if (!message.includes("toml is not available in the wasm bundle")) {
+      fail++;
+      console.log(`${label}: wrong refusal: ${message}`);
+    }
+    return;
+  }
+  fail++;
+  console.log(`${label}: expected the no-TOML-in-wasm refusal, none raised`);
+}
+
+for (const name of Object.keys(corpus.toml_canonical ?? {})) {
+  refusesToml(`toml_canonical/${name}`, () => canonical_form("toml", "a = 1\n", false));
+}
+
 function refusesYaml(label, fn) {
   total++;
   try {
@@ -377,7 +397,7 @@ checkThrows("streaming JSON duplicate key", () => {
 });
 
 check("canonical_bytes", new TextDecoder().decode(canonical_bytes("xml", "<r/>")), "<r></r>");
-checkThrows("unknown format", () => canonical_form("toml", "a = 1", false));
+checkThrows("unknown format", () => canonical_form("ini", "a = 1", false));
 checkThrows("unknown profile", () => equivalent("xml", "<r/>", "<r/>", "lenient"));
 checkThrows("jcs duplicate key", () => jcs_canonicalize('{"a":1,"a":2}'));
 

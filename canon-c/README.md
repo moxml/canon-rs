@@ -130,9 +130,9 @@ example.exe
 | `canon_rdfc_diff(first, first_len, second, second_len)` | `canon_result *` | RDF dataset diff as JSON text (`equivalent`, `differences`) |
 | `canon_equivalent(format, first, first_len, second, second_len, profile, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_diff(format, first, first_len, second, second_len, profile)` | `canon_result *` | Structured comparison as JSON text |
-| `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML/XML/HTML) as JSON text |
+| `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML/TOML/XML/HTML) as JSON text |
 | `canon_merge_options(format, base, base_len, ours, ours_len, theirs, theirs_len, identity_attribute)` | `canon_result *` | XML/HTML merge with an explicit element identity attribute (NULL = format default, "" = disabled) |
-| `canon_patch_generate(format, from, from_len, to, to_len)` | `canon_result *` | RFC 6902 operations (JSON/YAML) or RFC 5261 `<diff>` (XML) |
+| `canon_patch_generate(format, from, from_len, to, to_len)` | `canon_result *` | RFC 6902 operations (JSON/YAML/TOML) or RFC 5261 `<diff>` (XML) |
 | `canon_patch_apply(format, document, document_len, patch, patch_len)` | `canon_result *` | Apply RFC 6902 / RFC 5261 patch |
 | `canon_merge_patch(format, target, target_len, patch, patch_len)` | `canon_result *` | Apply RFC 7396 JSON Merge Patch |
 | `canon_merge_generate(format, from, from_len, to, to_len)` | `canon_result *` | Generate RFC 7396 merge patch as JSON text |
@@ -144,7 +144,8 @@ example.exe
 | `canon_string_free(string)` | `void` | Free a string from `canon_last_error` (NULL is a no-op) |
 
 `format` is a NUL-terminated name: `"xml"`, `"json"`, `"yaml"` (or
-`"yml"`), `"html"`, `"html4"`, `"html5"`, `"string"` (comparison-only).
+`"yml"`), `"toml"`, `"html"`, `"html4"`, `"html5"`, `"string"`
+(comparison-only).
 `profile` is a NUL-terminated comparison profile name (`"default"`,
 `"strict"`, `"rendered"`, `"spec_friendly"`, `"content_only"`, `"html4"`,
 `"html5"`); `NULL` or `""` selects `"default"`. The `canon_cbor_*`

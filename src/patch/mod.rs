@@ -5,10 +5,10 @@
 //! other?". It emits the IETF and W3C patch formats — not a proprietary
 //! format — so the result is consumable by the wider ecosystem:
 //!
-//! * RFC 6902 JSON Patch (with RFC 6901 JSON Pointers) for JSON and YAML,
-//!   generated from canon's canonical data model (the sorted-key,
-//!   canonical-scalar equality the formatters define: a value that
-//!   canonicalizes identically is not patched).
+//! * RFC 6902 JSON Patch (with RFC 6901 JSON Pointers) for JSON, YAML
+//!   and TOML, generated from canon's canonical data model (the
+//!   sorted-key, canonical-scalar equality the formatters define: a
+//!   value that canonicalizes identically is not patched).
 //! * RFC 7396 JSON Merge Patch: apply plus a diff generator.
 //! * RFC 5261 XML Patch ([`xml`]): a `<diff>` document of `<add>`,
 //!   `<replace>` and `<remove>` operations located by XPath selectors.
@@ -48,12 +48,13 @@ const OPERATIONS: [&str; 6] = ["add", "remove", "replace", "move", "copy", "test
 /// of the array is honest, a quadratic walk is not.
 const ARRAY_DIFF_CELL_BUDGET: usize = 4_000_000;
 
-/// The tree formats (JSON and YAML) whose data model is the patch
-/// layer's object/array/scalar tree.
+/// The tree formats (JSON, YAML and TOML) whose data model is the
+/// patch layer's object/array/scalar tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TreeFormat {
     Json,
     Yaml,
+    Toml,
 }
 
 /// One RFC 6902 operation.
@@ -228,18 +229,21 @@ impl GeneratedPatch {
 
 /// Generate a patch from `from` to `to` in `format`.
 ///
-/// JSON and YAML return RFC 6902 operations; XML returns an RFC 5261
-/// `<diff>` document.
+/// JSON, YAML and TOML return RFC 6902 operations; XML returns an RFC
+/// 5261 `<diff>` document. A TOML date-time cannot be carried inside a
+/// JSON Patch operation (operations are JSON documents): a patch that
+/// would have to emit one is refused with
+/// [`Error::PatchUnrepresentable`].
 ///
 /// # Errors
 ///
 /// Returns parse errors, [`Error::UnsupportedPatchFormat`], and
 /// [`Error::PatchUnrepresentable`] for a YAML mapping whose keys share
-/// a pointer spelling.
+/// a pointer spelling or a TOML date-time patch value.
 pub fn generate(from: &str, to: &str, format: Format) -> Result<GeneratedPatch> {
     match format {
         Format::Xml => Ok(GeneratedPatch::Xml(xml::generate(from, to)?)),
-        Format::Json | Format::Yaml => {
+        Format::Json | Format::Yaml | Format::Toml => {
             let fmt = tree_format(format)?;
             let source = parse_document(from, fmt)?;
             let target = parse_document(to, fmt)?;
@@ -254,8 +258,8 @@ pub fn generate(from: &str, to: &str, format: Format) -> Result<GeneratedPatch> 
 /// Apply a patch to `document` and return the patched document in the
 /// format's canonical form.
 ///
-/// `patch` is a JSON operations document for JSON/YAML, or an RFC 5261
-/// `<diff>` document for XML.
+/// `patch` is a JSON operations document for JSON/YAML/TOML, or an RFC
+/// 5261 `<diff>` document for XML.
 ///
 /// # Errors
 ///
@@ -264,7 +268,7 @@ pub fn generate(from: &str, to: &str, format: Format) -> Result<GeneratedPatch> 
 pub fn apply(document: &str, patch: &str, format: Format) -> Result<String> {
     match format {
         Format::Xml => xml::apply(document, patch),
-        Format::Json | Format::Yaml => {
+        Format::Json | Format::Yaml | Format::Toml => {
             let fmt = tree_format(format)?;
             let data = parse_document(document, fmt)?;
             let ops = load_ops(patch)?;
@@ -429,6 +433,7 @@ pub(crate) fn tree_format(format: Format) -> Result<TreeFormat> {
     match format {
         Format::Json => Ok(TreeFormat::Json),
         Format::Yaml => Ok(TreeFormat::Yaml),
+        Format::Toml => Ok(TreeFormat::Toml),
         other => Err(Error::UnsupportedPatchFormat(other)),
     }
 }
@@ -438,6 +443,7 @@ pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchVal
     match fmt {
         TreeFormat::Json => Ok(PatchValue::from_json(&crate::json::parse(document)?)),
         TreeFormat::Yaml => Ok(PatchValue::from_yaml(&crate::yaml::parse(document)?)),
+        TreeFormat::Toml => Ok(PatchValue::from_toml(&crate::toml::parse(document)?)),
     }
 }
 
@@ -446,6 +452,7 @@ pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchVal
     match fmt {
         TreeFormat::Json => Ok(PatchValue::from_json(&crate::json::parse(document)?)),
         TreeFormat::Yaml => Err(crate::yaml_unavailable_in_wasm()),
+        TreeFormat::Toml => Err(crate::toml_unavailable_in_wasm()),
     }
 }
 
@@ -453,6 +460,7 @@ fn render(data: &PatchValue, fmt: TreeFormat) -> Result<String> {
     match fmt {
         TreeFormat::Json => data.render_json(),
         TreeFormat::Yaml => data.render_yaml(),
+        TreeFormat::Toml => data.render_toml(),
     }
 }
 
@@ -460,6 +468,35 @@ pub(crate) fn canonical_key(value: &PatchValue, fmt: TreeFormat) -> Result<Strin
     match fmt {
         TreeFormat::Json => value.canonical_key_json(),
         TreeFormat::Yaml => value.canonical_key_yaml(),
+        TreeFormat::Toml => value.canonical_key_toml(),
+    }
+}
+
+/// A TOML date-time cannot be carried inside an RFC 6902 operation
+/// (operations serialize as JSON, where a date-time would degrade to a
+/// plain string): refuse the patch instead of silently changing the
+/// value's type.
+fn ensure_operation_value(value: &PatchValue, fmt: TreeFormat, tokens: &[String]) -> Result<()> {
+    if fmt != TreeFormat::Toml {
+        return Ok(());
+    }
+    if let Some(text) = find_toml_datetime(value) {
+        return Err(unrepresentable(format!(
+            "a TOML date-time value ({text}) cannot be carried in a JSON Patch operation (at {})",
+            pointer_encode(tokens)
+        )));
+    }
+    Ok(())
+}
+
+fn find_toml_datetime(value: &PatchValue) -> Option<String> {
+    match value {
+        PatchValue::Datetime(text) => Some(text.clone()),
+        PatchValue::Mapping(entries) => entries
+            .iter()
+            .find_map(|(_, item)| find_toml_datetime(item)),
+        PatchValue::Sequence(items) => items.iter().find_map(find_toml_datetime),
+        _ => None,
     }
 }
 
@@ -481,6 +518,7 @@ fn diff_value(
         }
         _ => {
             if canonical_key(source, fmt)? != canonical_key(target, fmt)? {
+                ensure_operation_value(target, fmt, tokens)?;
                 ops.push(PatchOperation::Replace {
                     path: pointer_encode(tokens),
                     value: target.clone(),
@@ -513,6 +551,7 @@ fn diff_object(
         if let Some(source_value) = mapping_get(source, key) {
             diff_value(source_value, value, tokens, ops, fmt)?;
         } else {
+            ensure_operation_value(value, fmt, tokens)?;
             ops.push(PatchOperation::Add {
                 path: pointer_encode(tokens),
                 value: value.clone(),
@@ -537,6 +576,7 @@ fn diff_array(
         return Ok(());
     }
     if source.len().saturating_mul(target.len()) > ARRAY_DIFF_CELL_BUDGET {
+        ensure_operation_value(&PatchValue::Sequence(target.to_vec()), fmt, tokens)?;
         ops.push(PatchOperation::Replace {
             path: pointer_encode(tokens),
             value: PatchValue::Sequence(target.to_vec()),
@@ -558,7 +598,15 @@ fn diff_array(
             index += 1;
             continue;
         }
-        emit_array_step(target, &target_keys, &mut work_keys, tokens, ops, index);
+        emit_array_step(
+            target,
+            &target_keys,
+            &mut work_keys,
+            tokens,
+            ops,
+            index,
+            fmt,
+        )?;
         index += 1;
     }
     let mut surplus = work_keys.len() as isize - 1;
@@ -580,7 +628,8 @@ fn emit_array_step(
     tokens: &mut Vec<String>,
     ops: &mut Vec<PatchOperation>,
     index: usize,
-) {
+    fmt: TreeFormat,
+) -> Result<()> {
     let wanted = &target_keys[index];
     let found = ((index + 1)..work_keys.len()).find(|&candidate| work_keys[candidate] == *wanted);
     if let Some(found) = found {
@@ -595,6 +644,7 @@ fn emit_array_step(
         work_keys.insert(index, value);
     } else if index < work_keys.len() && !target_keys[(index + 1)..].contains(&work_keys[index]) {
         tokens.push(index.to_string());
+        ensure_operation_value(&target[index], fmt, tokens)?;
         ops.push(PatchOperation::Replace {
             path: pointer_encode(tokens),
             value: target[index].clone(),
@@ -603,6 +653,7 @@ fn emit_array_step(
         work_keys[index] = wanted.clone();
     } else {
         tokens.push(index.to_string());
+        ensure_operation_value(&target[index], fmt, tokens)?;
         ops.push(PatchOperation::Add {
             path: pointer_encode(tokens),
             value: target[index].clone(),
@@ -610,6 +661,7 @@ fn emit_array_step(
         tokens.pop();
         work_keys.insert(index, wanted.clone());
     }
+    Ok(())
 }
 
 fn merge_diff(

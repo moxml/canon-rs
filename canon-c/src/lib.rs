@@ -153,15 +153,18 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::JcsIntegerOutOfRange(_)
         | Error::JcsInvalidUtf16(_)
         | Error::YamlParse(_)
+        | Error::TomlParse(_)
         | Error::CborParse(_)
         | Error::CborDuplicateKey(_)
         | Error::CborNotDeterministic(_)
         | Error::NQuadsParse(_)
         | Error::Rdfc(_) => CanonStatus::Parse,
-        // A CBOR or N-Quads document past a hazard limit is a
+        // A CBOR, N-Quads or TOML document past a hazard limit is a
         // malformed-input refusal like any other parse failure.
         Error::SizeLimitExceeded { kind, .. }
-            if kind.starts_with("cbor_") || kind.starts_with("rdfc_") =>
+            if kind.starts_with("cbor_")
+                || kind.starts_with("rdfc_")
+                || kind.starts_with("toml_") =>
         {
             CanonStatus::Parse
         }

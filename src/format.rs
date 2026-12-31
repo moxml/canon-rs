@@ -14,6 +14,9 @@ pub enum Format {
     Json,
     /// YAML — Canon's deterministic key-sorted YAML form.
     Yaml,
+    /// TOML — Canon's deterministic canonical TOML 1.1 form (sorted
+    /// tables, normalized surface forms, canonical scalars).
+    Toml,
     /// String — comparison-only plain-text format (no canonical form,
     /// matching Ruby Canon's `:string`): equivalence is exact string
     /// equality.
@@ -30,14 +33,15 @@ pub enum Format {
 }
 
 impl Format {
-    /// Lowercase format name (`"xml"`, `"json"`, `"yaml"`, `"string"`,
-    /// `"html"`, `"html4"`, `"html5"`).
+    /// Lowercase format name (`"xml"`, `"json"`, `"yaml"`, `"toml"`,
+    /// `"string"`, `"html"`, `"html4"`, `"html5"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Format::Xml => "xml",
             Format::Json => "json",
             Format::Yaml => "yaml",
+            Format::Toml => "toml",
             Format::String => "string",
             Format::Html => "html",
             Format::Html4 => "html4",
@@ -60,6 +64,7 @@ impl FromStr for Format {
             "xml" => Ok(Format::Xml),
             "json" => Ok(Format::Json),
             "yaml" | "yml" => Ok(Format::Yaml),
+            "toml" => Ok(Format::Toml),
             "string" => Ok(Format::String),
             "html" => Ok(Format::Html),
             "html4" => Ok(Format::Html4),

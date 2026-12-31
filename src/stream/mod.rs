@@ -25,6 +25,9 @@
 //! * **HTML** — no streaming lane: the input is read whole and the
 //!   in-memory canonical form is produced at finish (matching Ruby
 //!   `Canon::Digest.digest_io`'s HTML fallback).
+//! * **TOML** — no streaming lane: the teptris engine parses a whole
+//!   document, so the input is read whole and the in-memory canonical
+//!   form is produced at finish (as HTML).
 //!
 //! Three surfaces share one implementation:
 //!
@@ -147,6 +150,7 @@ fn create_engine(format: Format, options: &CanonicalizeOptions) -> Result<Box<dy
         Format::Xml => Ok(Box::new(xml::XmlStream::new(options.with_comments)?)),
         Format::Json => Ok(Box::new(json::JsonStream::new())),
         Format::Yaml => create_yaml_engine(),
+        Format::Toml => create_toml_engine(),
         Format::Html | Format::Html4 | Format::Html5 => Ok(Box::new(WholeStream {
             format,
             options: *options,
@@ -166,6 +170,40 @@ fn create_yaml_engine() -> Result<Box<dyn StreamEngine>> {
 #[cfg(target_arch = "wasm32")]
 fn create_yaml_engine() -> Result<Box<dyn StreamEngine>> {
     Err(crate::yaml_unavailable_in_wasm())
+}
+
+/// TOML (and its variants): no streaming lane. The teptris engine
+/// parses a whole document, so the input is buffered and the in-memory
+/// canonical form is produced at finish.
+#[cfg(not(target_arch = "wasm32"))]
+struct TomlStream {
+    buffer: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StreamEngine for TomlStream {
+    fn update(&mut self, chunk: &[u8], _sink: &mut dyn Sink) -> Result<()> {
+        self.buffer.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    fn finish(&mut self, sink: &mut dyn Sink) -> Result<()> {
+        let text = std::str::from_utf8(&self.buffer)
+            .map_err(|_| Error::TomlParse("invalid UTF-8 in TOML input".to_string()))?;
+        let canonical = crate::toml::canonical_form(text)?;
+        sink.write(canonical.as_bytes());
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_toml_engine() -> Result<Box<dyn StreamEngine>> {
+    Ok(Box::new(TomlStream { buffer: Vec::new() }))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn create_toml_engine() -> Result<Box<dyn StreamEngine>> {
+    Err(crate::toml_unavailable_in_wasm())
 }
 
 impl std::fmt::Debug for DigestStream {

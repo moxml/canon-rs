@@ -1,9 +1,10 @@
-name: Build the leptris and yeptris engines
+name: Build the leptris, yeptris and teptris engines
 description: >-
-  Checks out leptris/leptris and leptris/yeptris at main and builds their
-  shared libraries with cmake, exporting LEPTRIS_LIB_PATH, YEPTRIS_LIB_PATH
-  and LD_LIBRARY_PATH so the leptris and yeptris crates link dynamically
-  against the engines' head. Linux only (apt + cmake).
+  Checks out leptris/leptris, leptris/yeptris and leptris/teptris at main
+  and builds their shared libraries with cmake, exporting LEPTRIS_LIB_PATH,
+  YEPTRIS_LIB_PATH, TEPTRIS_LIB_PATH and LD_LIBRARY_PATH so the leptris,
+  yeptris and teptris crates link dynamically against the engines' head.
+  Linux only (apt + cmake).
 runs:
   using: composite
   steps:
@@ -20,6 +21,13 @@ runs:
         repository: leptris/yeptris
         ref: main
         path: engine-yeptris
+
+    - name: Checkout teptris engine
+      uses: actions/checkout@v4
+      with:
+        repository: leptris/teptris
+        ref: main
+        path: engine-teptris
 
     - name: Install utf8proc
       shell: bash
@@ -60,4 +68,22 @@ runs:
         fi
         LIBDIR=$(cd "$(dirname "$LIB")" && pwd)
         echo "YEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+
+    - name: Build libteptris shared library
+      shell: bash
+      run: |
+        cmake -B engine-teptris/build-shared -S engine-teptris \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DTEPTRIS_BUILD_SHARED=ON -DTEPTRIS_BUILD_STATIC=OFF \
+          -DBUILD_TESTING=OFF -DTEPTRIS_BUILD_CLI=OFF \
+          -DTEPTRIS_BUILD_BENCHMARKS=OFF
+        cmake --build engine-teptris/build-shared --config Release
+        LIB=$(find engine-teptris/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?teptris\.(dylib|so)$' | head -1)
+        if [ -z "$LIB" ]; then
+          echo "ERROR: libteptris shared library not found"
+          exit 1
+        fi
+        LIBDIR=$(cd "$(dirname "$LIB")" && pwd)
+        echo "TEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
         echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
