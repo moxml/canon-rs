@@ -29,6 +29,18 @@
 //! state machines they (and the wasm face) are built on. See the
 //! [`stream`] module documentation for the lane semantics and the
 //! ledgered engine-level divergences.
+//!
+//! # Semantic tree diff
+//!
+//! [`semantic_diff`] / [`semantic_diff_with_options`] are the Rust
+//! port of Ruby canon's semantic lane (`Canon::TreeDiff`,
+//! `diff_algorithm: :semantic`): a near-linear Merkle-anchor/signature
+//! matcher producing INSERT / DELETE / UPDATE / MOVE operations and
+//! their DiffNodes ([`SemanticDiffResult`]), with optional keyed
+//! matching ([`MatchBy`]), hash-identity move matching and rename
+//! detection. [`semantic_diff_json`] emits the Ruby semantic result
+//! shape; see the [`semantic`] module documentation for the algorithm,
+//! the JSON contract and the Ruby-parity ledger.
 
 mod compare;
 mod error;
@@ -37,6 +49,7 @@ mod html;
 mod json;
 pub mod merge;
 pub mod patch;
+pub mod semantic;
 pub mod stream;
 mod util;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
@@ -59,6 +72,13 @@ pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
 pub use merge::{merge, Conflict, ConflictReason, MergeResult};
 pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
+pub use semantic::{
+    semantic_diff, semantic_diff_json, semantic_diff_json_with_options, semantic_diff_with_options,
+    semantic_equivalent, semantic_equivalent_with_options, AttributeChange, AttributeOrderChange,
+    LabelChange, MatchBy, OperationType, SemanticChanges, SemanticDiffOptions, SemanticDiffResult,
+    SemanticDifference, SemanticMatch, SemanticNode, SemanticOperation, SemanticStatistics,
+    ValueChange,
+};
 pub use stream::{canonicalize_io, canonicalize_io_with, digest_io, CanonicalStream, DigestStream};
 #[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;

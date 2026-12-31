@@ -70,6 +70,17 @@ pub enum Error {
         /// Requested profile name.
         profile: String,
     },
+    /// A configured size limit was exceeded (Ruby
+    /// `Canon::SizeLimitExceededError`): the semantic tree diff's
+    /// `max_node_count` guard.
+    SizeLimitExceeded {
+        /// Limit kind (`node_count`).
+        kind: String,
+        /// Actual observed size.
+        actual: usize,
+        /// Configured limit.
+        limit: usize,
+    },
     /// The two compared inputs declared incompatible formats.
     CompareFormatMismatch {
         /// First format.
@@ -122,6 +133,20 @@ impl fmt::Display for Error {
                 f,
                 "unsupported match profile for {format}: {profile}"
             ),
+            Error::SizeLimitExceeded {
+                kind,
+                actual,
+                limit,
+            } => {
+                if kind == "node_count" {
+                    write!(
+                        f,
+                        "Tree node count ({actual}) exceeds limit ({limit}). Increase limit via CANON_MAX_NODE_COUNT or config.diff.max_node_count"
+                    )
+                } else {
+                    write!(f, "{kind} ({actual}) exceeds limit ({limit})")
+                }
+            }
             Error::CompareFormatMismatch { first, second } => {
                 write!(f, "Cannot compare different formats: {first} vs {second}")
             }

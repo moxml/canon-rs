@@ -15,8 +15,9 @@ use crate::{
     canonical_form_with as rs_canonical_form_with, canonicalize_exclusive_with,
     canonicalize_subset, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize as rs_jcs_canonicalize, ruby_canonical_digest as rs_ruby_canonical_digest,
-    ruby_canonical_form as rs_ruby_canonical_form, CanonicalizeOptions, ComparisonResult,
-    DiffValue, Error, ExclusiveC14nOptions, Format, Profile,
+    ruby_canonical_form as rs_ruby_canonical_form, semantic_diff_json_with_options,
+    semantic_equivalent_with_options, CanonicalizeOptions, ComparisonResult, DiffValue, Error,
+    ExclusiveC14nOptions, Format, MatchBy, Profile, SemanticDiffOptions,
 };
 
 /// Every refusal crosses the boundary as a proper JS `Error` carrying
@@ -293,6 +294,172 @@ pub fn diff(format: &str, first: &str, second: &str, profile: &str) -> Result<St
     let result = diff_with_profile(format_from(format)?, first, second, profile_from(profile)?)
         .map_err(js_err)?;
     Ok(comparison_json(&result).to_string())
+}
+
+fn semantic_options_from_json(
+    format: Format,
+    options_json: Option<&str>,
+) -> Result<SemanticDiffOptions, JsError> {
+    let profile = Profile::Default;
+    let mut options = SemanticDiffOptions::with_profile(profile);
+    let Some(options_json) = options_json else {
+        return Ok(options);
+    };
+    let value: serde_json::Value = serde_json::from_str(options_json)
+        .map_err(|error| JsError::new(&format!("invalid semantic options JSON: {error}")))?;
+    let Some(object) = value.as_object() else {
+        return Err(JsError::new("semantic options must be a JSON object"));
+    };
+    if let Some(profile) = object.get("profile").and_then(serde_json::Value::as_str) {
+        options.profile = profile_from(profile)?;
+    }
+    if let Some(threshold) = object
+        .get("similarity_threshold")
+        .and_then(serde_json::Value::as_f64)
+    {
+        options.similarity_threshold = threshold;
+    }
+    if let Some(flag) = object
+        .get("hash_matching")
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.hash_matching = flag;
+    }
+    if let Some(flag) = object
+        .get("similarity_matching")
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.similarity_matching = flag;
+    }
+    if let Some(flag) = object
+        .get("propagation")
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.propagation = flag;
+    }
+    if let Some(spec) = object.get("match_by").and_then(serde_json::Value::as_str) {
+        options.match_by = Some(MatchBy::parse(format, spec));
+    }
+    if let Some(flag) = object
+        .get("rename_detection")
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.rename_detection = flag;
+    }
+    if let Some(threshold) = object
+        .get("rename_threshold")
+        .and_then(serde_json::Value::as_f64)
+    {
+        options.rename_threshold = threshold;
+    }
+    if let Some(flag) = object
+        .get("move_matching")
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.move_matching = flag;
+    }
+    if let Some(limit) = object
+        .get("max_node_count")
+        .and_then(serde_json::Value::as_u64)
+    {
+        options.max_node_count = limit as usize;
+    }
+    if let Some(match_object) = object.get("match").and_then(serde_json::Value::as_object) {
+        if !matches!(format, Format::Json | Format::Yaml | Format::String) {
+            let mut xml = crate::XmlMatchOptions::from_profile(options.profile);
+            for (key, value) in match_object {
+                let text = value.as_str().unwrap_or_default();
+                match key.as_str() {
+                    "comments" => {
+                        xml.comments = if text == "ignore" {
+                            crate::CommentsBehavior::Ignore
+                        } else {
+                            crate::CommentsBehavior::Strict
+                        };
+                    }
+                    "attribute_order" => {
+                        xml.attribute_order = if text == "strict" {
+                            crate::AttributeOrder::Strict
+                        } else {
+                            crate::AttributeOrder::Ignore
+                        };
+                    }
+                    "attribute_values" => {
+                        xml.attribute_values = if text == "normalize" {
+                            crate::AttributeValues::Normalize
+                        } else {
+                            crate::AttributeValues::Strict
+                        };
+                    }
+                    "text_content" => {
+                        xml.text_content = if text == "normalize" {
+                            crate::TextBehavior::Normalize
+                        } else {
+                            crate::TextBehavior::Strict
+                        };
+                    }
+                    "element_position" => {
+                        xml.element_position = if text == "ignore" {
+                            crate::ElementPosition::Ignore
+                        } else {
+                            crate::ElementPosition::Strict
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            options.custom = Some(crate::CustomMatchOptions::Xml(xml));
+        }
+    }
+    Ok(options)
+}
+
+/// The semantic tree diff as JSON text: `format`, `algorithm`,
+/// `profile`, `profile_definition`, `equivalent`, `summary`,
+/// `differences`, `operations`, `statistics`, `matches`, `matcher`.
+/// `format` supports `xml`, `json`, `html`/`html4`/`html5`; `yaml` is
+/// refused in the wasm bundle.
+#[wasm_bindgen]
+pub fn semantic_diff(
+    format: &str,
+    first: &str,
+    second: &str,
+    profile: &str,
+) -> Result<String, JsError> {
+    let format = format_from(format)?;
+    let options = SemanticDiffOptions::with_profile(profile_from(profile)?);
+    semantic_diff_json_with_options(format, first, second, &options).map_err(js_err)
+}
+
+/// The semantic tree diff as JSON text with a JSON options object:
+/// `profile`, `similarity_threshold`, `hash_matching`,
+/// `similarity_matching`, `propagation`, `match_by` (XML attribute
+/// name or JSON/YAML field path), `rename_detection`,
+/// `rename_threshold`, `move_matching`, `max_node_count`.
+#[wasm_bindgen]
+pub fn semantic_diff_options(
+    format: &str,
+    first: &str,
+    second: &str,
+    options_json: &str,
+) -> Result<String, JsError> {
+    let format = format_from(format)?;
+    let options = semantic_options_from_json(format, Some(options_json))?;
+    semantic_diff_json_with_options(format, first, second, &options).map_err(js_err)
+}
+
+/// True when `first` and `second` are semantically equivalent under
+/// `profile`.
+#[wasm_bindgen]
+pub fn semantic_equivalent(
+    format: &str,
+    first: &str,
+    second: &str,
+    profile: &str,
+) -> Result<bool, JsError> {
+    let format = format_from(format)?;
+    let options = SemanticDiffOptions::with_profile(profile_from(profile)?);
+    semantic_equivalent_with_options(format, first, second, &options).map_err(js_err)
 }
 
 /// Generate a patch document taking `from` to `to` in `format`:

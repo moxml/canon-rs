@@ -272,6 +272,160 @@ if File.exist?(HTML_CORPUS)
   end
 end
 
+
+# Semantic tree diff corpus (moxml/canon-rs#19): one row per document
+# pair with the operation stream, DiffNode fields, matching pair list
+# and Ruby statistics the Rust runtime reproduces.
+module SemanticProjection
+  module_function
+
+  def node_ref(node)
+    return nil if node.nil?
+
+    {
+      "label" => node.label.to_s,
+      "value" => node.value,
+      "attributes" => node.attributes,
+      "path" => node.xpath,
+    }
+  end
+
+  def operation(op)
+    out = { "type" => op.type.to_s }
+    meta = op.metadata
+    case op.type
+    when :insert, :delete
+      out["node"] = node_ref(meta[:node])
+      out["parent"] = node_ref(meta[:parent]) unless meta[:parent].nil?
+      out["position"] = meta[:position]
+      out["path"] = meta[:path]
+      out["content"] = meta[:content]
+    when :update
+      out["node1"] = node_ref(meta[:node1])
+      out["node2"] = node_ref(meta[:node2])
+      changes = meta[:changes].is_a?(Hash) ? meta[:changes] : {}
+      mapped = {}
+      if changes.key?(:label)
+        mapped["label"] = {
+          "old" => changes[:label][:old], "new" => changes[:label][:new]
+        }
+      end
+      if changes.key?(:value)
+        mapped["value"] = {
+          "old" => changes[:value][:old], "new" => changes[:value][:new]
+        }
+      end
+      if changes.key?(:attributes)
+        mapped["attributes"] = {
+          "old" => changes[:attributes][:old].transform_keys(&:to_s),
+          "new" => changes[:attributes][:new].transform_keys(&:to_s),
+        }
+      end
+      if changes.key?(:attribute_order)
+        mapped["attribute_order"] = {
+          "old" => changes[:attribute_order][:old],
+          "new" => changes[:attribute_order][:new],
+        }
+      end
+      out["changes"] = mapped
+      out["path"] = meta[:path]
+      out["old_content"] = meta[:old_content]
+      out["new_content"] = meta[:new_content]
+    when :move
+      out["node1"] = node_ref(meta[:node1])
+      out["node2"] = node_ref(meta[:node2])
+      out["old_parent"] = node_ref(meta[:old_parent]) unless meta[:old_parent].nil?
+      out["new_parent"] = node_ref(meta[:new_parent]) unless meta[:new_parent].nil?
+      out["old_position"] = meta[:old_position] unless meta[:old_position].nil?
+      out["new_position"] = meta[:new_position] unless meta[:new_position].nil?
+      out["old_path"] = meta[:old_path]
+      out["new_path"] = meta[:new_path]
+    when :merge
+      out["source_nodes"] = (meta[:source_nodes] || []).map { |n| node_ref(n) }
+      out["target_node"] = node_ref(meta[:target_node]) unless meta[:target_node].nil?
+      out["merged_from"] = meta[:merged_from] || []
+    when :split
+      out["source_node"] = node_ref(meta[:source_node]) unless meta[:source_node].nil?
+      out["target_nodes"] = (meta[:target_nodes] || []).map { |n| node_ref(n) }
+      out["split_into"] = meta[:split_into] || []
+    when :upgrade, :downgrade
+      out["node1"] = node_ref(meta[:node1])
+      out["node2"] = node_ref(meta[:node2])
+      out["from_depth"] = meta[:from_depth]
+      out["to_depth"] = meta[:to_depth]
+      out["promoted_by"] = meta[:promoted_by] if meta.key?(:promoted_by)
+      out["demoted_by"] = meta[:demoted_by] if meta.key?(:demoted_by)
+    end
+    out
+  end
+
+  def project(result)
+    stats = result.match_options[:tree_diff_statistics] || {}
+    matching = result.match_options[:tree_diff_matching]
+    matches = if matching
+                matching.pairs.map do |a, b|
+                  {
+                    "a" => a.xpath, "b" => b.xpath,
+                    "a_label" => a.label.to_s, "b_label" => b.label.to_s
+                  }
+                end.sort_by { |h| [h["a"], h["b"]] }
+              else
+                []
+              end
+    {
+      "equivalent" => result.equivalent?,
+      "operations" => result.operations.map { |op| operation(op) },
+      "differences" => result.differences.map do |d|
+        {
+          "path" => d.path,
+          "dimension" => d.dimension.to_s,
+          "reason" => d.reason,
+          "normative" => d.normative,
+          "serialized_before" => d.serialized_before,
+          "serialized_after" => d.serialized_after,
+          "attributes_before" => d.attributes_before,
+          "attributes_after" => d.attributes_after,
+        }
+      end,
+      "statistics" => {
+        "tree1_nodes" => stats[:tree1_nodes],
+        "tree2_nodes" => stats[:tree2_nodes],
+        "hash_matches" => stats[:hash_matches],
+        "similarity_matches" => stats[:similarity_matches],
+        "propagation_matches" => stats[:propagation_matches],
+        "total_matches" => stats[:total_matches],
+        "match_ratio_tree1" => stats[:match_ratio_tree1],
+        "match_ratio_tree2" => stats[:match_ratio_tree2],
+        "phases_executed" => (stats[:phases_executed] || []).map(&:to_s),
+      },
+      "matches" => matches,
+    }
+  end
+
+  def run(c)
+    opts = {
+      verbose: true, diff_algorithm: :semantic,
+      format: c.fetch("format").to_sym
+    }
+    profile = c["profile"]
+    opts[:match_profile] = profile.to_sym if profile && profile != "default"
+    match = c["match"]
+    if match.is_a?(Hash) && !match.empty?
+      opts[:match] = match.each_with_object({}) do |(key, value), acc|
+        acc[key.to_sym] = value.is_a?(String) ? value.to_sym : value
+      end
+    end
+    project(Canon::Comparison.equivalent?(c.fetch("a"), c.fetch("b"), opts))
+  end
+end
+
+corpus.fetch("semantic_diff", {}).each do |name, c|
+  actual = SemanticProjection.run(c)
+  %w[equivalent operations differences statistics matches].each do |key|
+    compare("semantic_diff/#{name}/#{key}", c[key], actual[key])
+  end
+end
+
 if failures.empty?
   puts "cross-runtime identity: OK (Ruby canon reproduces the shared corpus)"
 else

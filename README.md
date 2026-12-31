@@ -3,7 +3,8 @@
 `canon-rs` is the Rust runtime of the [canon](https://github.com/moxml/canon)
 contract: canonical forms, canonical SHA-256 digests, and
 canonical-equivalence comparison with structured differences for XML, JSON,
-YAML, and HTML — byte-identical to the Ruby `canon` gem. It is a standalone
+YAML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
+MOVE operations) — byte-identical to the Ruby `canon` gem. It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
 bindings live in their own repositories: [canon](https://github.com/moxml/canon)
 (Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
@@ -335,6 +336,167 @@ assert!(equivalent_with_match_options(
 `ProfileDefinition::new(name, options)`; its `diff` / `equivalent` methods run
 the comparison and set `ComparisonResult.profile_definition` to the name.
 
+### Semantic tree diff
+
+`semantic_diff` / `semantic_diff_with_options` implement Ruby canon's second
+comparison algorithm (`Canon::TreeDiff`, `diff_algorithm: :semantic`): a
+near-linear signature/anchor matcher producing INSERT / DELETE / UPDATE /
+MOVE operations and their DiffNodes.
+
+```rust
+use canon_rs::{
+    semantic_diff, semantic_diff_json, semantic_diff_with_options, Format,
+    OperationType, SemanticDiffOptions,
+};
+
+let result = semantic_diff(
+    Format::Xml,
+    "<root><child>old</child></root>",
+    "<root><child>new</child></root>",
+)?;
+assert!(!result.equivalent);
+assert_eq!(result.operations[0].kind, OperationType::Update);
+assert_eq!(result.differences[0].dimension, "text_content");
+assert_eq!(
+    result.differences[0].path.as_deref(),
+    Some("/root[0]/child[0]/child/text()[0]")
+);
+
+// JSON text (the Ruby semantic result shape)
+let json = semantic_diff_json(Format::Json, r#"{"a":1}"#, r#"{"a":2}"#)?;
+
+// Keyed matching, hash-identity moves and rename detection (options)
+let options = SemanticDiffOptions::default()
+    .with_match_by(Format::Xml, "@id")
+    .with_move_matching(true)
+    .with_rename_detection(true);
+let keyed = semantic_diff_with_options(Format::Xml, a, b, &options)?;
+```
+
+`SemanticDiffResult` carries:
+
+* `equivalent` — no normative difference;
+* `differences` — Ruby `DiffNode` surface: `path` (`PathBuilder` shape),
+  `dimension`, `reason`, `normative`, `serialized_before`,
+  `serialized_after`, `attributes_before`, `attributes_after`;
+* `operations` — the Ruby `Operation` metadata for `insert`, `delete`,
+  `update`, `move`, `merge`, `split`, `upgrade`, `downgrade`
+  (`SemanticOperation`, `SemanticChanges`, `SemanticNode`);
+* `statistics` — Ruby `tree_diff_statistics` keys (`tree1_nodes`,
+  `tree2_nodes`, `hash_matches`, `similarity_matches`,
+  `propagation_matches`, `total_matches`, `match_ratio_tree1`,
+  `match_ratio_tree2`, `phases_executed`) plus canon-rs's extra phase
+  counters (`keyed_matches`, `lcs_matches`, `move_matches`,
+  `rename_matches`);
+* `matches` — the matching pair list (`a`, `b`, `a_label`, `b_label`,
+  `TreeNode#xpath` paths).
+
+`SemanticDiffResult::to_json` / `semantic_diff_json` emit
+`format`, `algorithm` (`"semantic"`), `profile`, `profile_definition`,
+`equivalent`, `summary`, `differences`, `operations`, `statistics`,
+`matches`, and `matcher` (the extra phase counters) as compact JSON.
+
+#### Algorithm
+
+The matcher is near-linear rather than a port of the quadratic
+three-phase matcher:
+
+1. **Exact anchors (Merkle)** — bottom-up subtree hashes under Ruby's
+   `subtrees_match?` equality (label, normalized text equivalence,
+   attribute key sequence, ordered children) plus interned path
+   signatures. Anchors are indexed by `(signature, subtree hash)` and
+   paired at the nearest sibling position (`O(n log n)`); ancestor
+   propagation matches parents of exact matches.
+2. **Keyed alignment (`match_by`)** — XML/HTML children align by an
+   identity attribute (`@id`, `@xml:id`, `@name`, `@key`); JSON/YAML
+   mapping entries and array objects align by field path (`id`,
+   `metadata.name`). Unmatched keyed children are single
+   inserts/deletes; keyed reorders are the elements outside the longest
+   increasing subsequence of sibling positions, reported as moves.
+3. **Similarity matching** — content-set Jaccard pairing within loose
+   signature groups strictly above `similarity_threshold`. Small groups
+   run Ruby's scan; large groups use an inverted-index probe (exact:
+   any candidate above the threshold shares at least one probed token),
+   keeping the phase near-linear where Ruby's group scan is quadratic.
+4. **Anchor child alignment (LCS)** — unmatched children of matched
+   parents align on subtree-hash anchors via patience-style longest
+   increasing subsequence.
+5. **Structural propagation** — Ruby's bottom-up parent matching and
+   top-down unique-label child matching.
+6. **Opt-in move / rename matching** — `move_matching` pairs unmatched
+   subtrees with identical hashes across different parents (descendants
+   follow their moved parent); `rename_detection` pairs unmatched
+   same-parent children with different labels above
+   `rename_threshold`.
+
+`hash_matching`, `similarity_matching` and `propagation` switch their
+phases off; `max_node_count` (default `100_000`, `0` = unlimited)
+mirrors `TreeDiffIntegrator`'s node-count guard and returns
+`Error::SizeLimitExceeded`.
+
+#### Ruby parity ledger
+
+The `semantic_diff` corpus section of
+`tests/fixtures/conformance.json` is generated from Ruby canon 0.3.149
+and re-derived by `scripts/cross_runtime_identity.rb` (operation
+streams, DiffNode fields, matching pairs and Ruby statistics). The
+deliberate differences:
+
+* `match_by`, `move_matching` and `rename_detection` are canon-rs
+  extensions (moxml/canon#443/#450). Ruby 0.3.149 has no keyed matching
+  and reports moves and renames as delete+insert; the options default
+  to off so the default lane reproduces Ruby's output.
+* `hash_matching` / `similarity_matching` / `propagation` actually
+  disable their phases in canon-rs. In Ruby 0.3.149 the integrator
+  passes `hash_matching:` keys that `UniversalMatcher` ignores, so the
+  phases always run.
+* `OperationConverterHelpers::PostProcessor.detect_attribute_order_diffs`
+  is inert on Ruby's Moxml/Canon engine (it accepts only Nokogiri
+  backend nodes); canon-rs has no Nokogiri nodes and does not
+  reclassify attribute-order insert/delete pairs.
+* Merge/split operation conversion keeps Ruby's `OperationConverter`
+  lookup keys (`operation[:nodes]`, `operation[:result]`,
+  `operation[:node]`, `operation[:results]`), so converted merge/split
+  DiffNodes carry null nodes and the zero-count reason ("merged 0
+  nodes" / "split into 0 nodes"); the operation records themselves
+  carry the source/target nodes.
+* Statistics keep the Ruby keys and semantics; canon-rs's extra phase
+  counters are reported separately (`matcher` in JSON). `phases_executed`
+  lists only phases canon-rs actually ran.
+* HTML semantic diff parses with the full-document WHATWG parser and
+  takes `<body>` content as the synthetic `root` (Ruby parses an HTML
+  fragment); body-content fragments agree.
+
+#### Binding contract (Python / TypeScript)
+
+Rust is the single implementation: bindings wrap the core, never
+re-implement. The wasm face exports:
+
+* `semantic_diff(format, first, second, profile)` — JSON text of the
+  semantic result (`format`: `xml`, `json`, `html`, `html4`, `html5`;
+  `yaml` is refused in the wasm bundle like every YAML surface);
+* `semantic_diff_options(format, first, second, options_json)` — the
+  same with a JSON options object: `profile`, `similarity_threshold`,
+  `hash_matching`, `similarity_matching`, `propagation`, `match_by`,
+  `rename_detection`, `rename_threshold`, `move_matching`,
+  `max_node_count`, and `match` (per-dimension XML overrides mirroring
+  the corpus rows, e.g. `{"comments":"ignore"}`);
+* `semantic_equivalent(format, first, second, profile)` — boolean.
+
+`scripts/wasm-smoke.mjs` drives every `semantic_diff` corpus row through
+the bundle. The Python binding mirrors the contract with
+`semantic_diff(format, first, second, *, profile="default",
+similarity_threshold=0.95, hash_matching=True, similarity_matching=True,
+propagation=True, match_by=None, rename_detection=False,
+rename_threshold=0.9, move_matching=False)` returning a
+`SemanticDiffResult` (`equivalent`, `summary`, `differences`,
+`operations`, `statistics`, `matches`, `to_dict()`); the TypeScript
+binding mirrors the wasm exports as typed `SemanticDiffResult` /
+`SemanticOperation` / `SemanticDifference` / `SemanticStatistics` /
+`SemanticMatch` objects with the same JSON field names as
+`semantic_diff` (snake_case on the wire, camelCase optional in the TS
+wrapper).
+
 ### Patch formats
 
 `canon_rs::patch` mirrors Ruby `Canon::Patch`: the standard IETF/W3C patch
@@ -569,11 +731,17 @@ Exports: `version`, `canonical_form(format, content, with_comments)`,
 `ruby_canonical_digest`, `jcs_canonicalize`,
 `xml_excl_c14n(xml, with_comments, inclusive_ns_prefixes, xpath)`,
 `xml_c14n_subset(xml, xpath, with_comments)`,
-`equivalent(format, first, second, profile)` and
+`equivalent(format, first, second, profile)`,
 `diff(format, first, second, profile)` — the last returns the
 `ComparisonResult` as JSON text (`format`, `profile`,
 `profile_definition`, `equivalent`, `summary`, `differences` with
 `path`/`dimension`/`code`/`reason`/`value_a`/`value_b`/`normative`).
+The semantic tree diff surface is exposed as
+`semantic_diff(format, first, second, profile)`,
+`semantic_diff_options(format, first, second, options_json)` and
+`semantic_equivalent(format, first, second, profile)` — the first two
+return the semantic result JSON described under "Semantic tree diff"
+(see "Binding contract").
 The patch surface is exposed as `patch_generate(format, from, to)`,
 `patch_apply(format, document, patch)`, `merge_patch(format, target,
 patch)` and `merge_generate(format, from, to)`.
@@ -619,7 +787,8 @@ Exports: `canon_canonical_form`, `canon_canonical_bytes`,
 `canon_equivalent`, `canon_diff` (JSON text), `canon_merge` (JSON text:
 `merged`, `clean`, `conflicts`), `canon_patch_generate`,
 `canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate` —
-the same surface and JSON result shapes as the wasm bundle.
+the same surface and JSON result shapes as the wasm bundle (the
+semantic tree diff is not yet exposed through the C ABI).
 
 `.github/workflows/c-abi.yml` builds canon-c and runs the C smoke test
 (`canon-c/tests/c/smoke.c`, linked against the shared library) on Linux,
@@ -671,11 +840,15 @@ Tests are self-contained (no Ruby runtime required): fixtures under
 files and a `conformance.json` corpus generated from the Ruby gem covering XML
 C14N vectors, JSON JCS vectors and refusals, YAML canonical forms, digest
 stability pins, equivalence outcomes across profiles, structured diff
-outcomes, and the RFC 6902/7396/5261 patch corpus (`patch_generate`,
-`patch_apply`, `merge_apply`, `merge_generate`). Structural-merge
+outcomes, structured diff outcomes, the Ruby-derived `semantic_diff`
+corpus (operation streams, DiffNodes, matches and statistics), and the
+RFC 6902/7396/5261 patch corpus (`patch_generate`, `patch_apply`,
+`merge_apply`, `merge_generate`). Structural-merge
 semantics, conflict shapes and seeded properties (commutativity of clean
 merges, conflict symmetry, non-overlapping composition, formatting-only
-non-conflicts) live in `tests/merge.rs`. The streaming lane's corpus
+non-conflicts) live in `tests/merge.rs`. Semantic tree diff parity,
+keyed matching, moves/renames, duplicate subtrees and the MB-scale
+performance sanity live in `tests/semantic_diff.rs`. The streaming lane's corpus
 parity and divergence ledger, chunk-boundary independence and writer
 behaviour contracts live in `tests/streaming.rs`; the bounded-memory
 proof (counting allocator over generated documents) lives in
