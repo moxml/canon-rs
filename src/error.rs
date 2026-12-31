@@ -37,6 +37,9 @@ pub enum Error {
     /// YAML construct outside the supported canonical subset (see the
     /// README for the exact matched subset).
     YamlUnsupported(String),
+    /// An I/O error from the reader or writer of a streaming call
+    /// ([`crate::digest_io`] / [`crate::canonicalize_io`]).
+    Io(String),
     /// An unsupported format name was requested.
     UnsupportedFormat(String),
     /// A format without a patch layer was requested.
@@ -105,6 +108,7 @@ impl fmt::Display for Error {
             Error::YamlUnsupported(message) => {
                 write!(f, "unsupported YAML construct: {message}")
             }
+            Error::Io(message) => write!(f, "I/O error: {message}"),
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
             Error::UnsupportedPatchFormat(format) => {
                 write!(f, "Unsupported patch format: {format}")

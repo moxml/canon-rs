@@ -1,7 +1,7 @@
 //! JSON value model, RFC 8259 parser, and the RFC 8785 JCS canonical form.
 
 mod compare;
-mod jcs;
+pub(crate) mod jcs;
 mod parser;
 mod ruby_formatter;
 

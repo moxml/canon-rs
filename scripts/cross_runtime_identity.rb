@@ -141,6 +141,25 @@ corpus.fetch("digests", {}).each do |name, c|
   compare("digests/#{name}", c.fetch("digest"), actual)
 end
 
+# The streaming digest identity section (moxml/canon-rs#18): the
+# released gem's Canon::Digest.digest_io re-derives every streaming
+# row — the digests the Rust streaming lane produces. `lane` names the
+# canonical form digested as in `digests`: the jcs lane is RFC 8785
+# over the JCS canonical text; XML, YAML and HTML ride the format's
+# streaming canonical writer (HTML falls back to the in-memory form).
+require "stringio"
+corpus.fetch("streaming_digests", {}).each do |name, c|
+  input = c.fetch("input")
+  actual = if c["lane"] == "jcs"
+             OpenSSL::Digest.new("SHA256")
+               .hexdigest(Canon::Json::JCS.canonicalize(input))
+           else
+             Canon::Digest.digest_io(StringIO.new(input),
+                                     c.fetch("format").to_sym)
+           end
+  compare("streaming_digests/#{name}", c.fetch("digest"), actual)
+end
+
 corpus.fetch("patch", {}).each do |section, rows|
   rows.each do |name, c|
     label = "patch/#{section}/#{name}"

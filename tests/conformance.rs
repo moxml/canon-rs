@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use canon_rs::patch::{self, GeneratedPatch};
 use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, canonical_form_with,
-    canonicalize_exclusive_with, canonicalize_subset, compare, diff_with_profile, equivalent,
-    equivalent_with_profile, jcs_canonicalize, jcs_serialize, ruby_canonical_digest,
-    ruby_canonical_form, CanonicalizeOptions, CompareOptions, DiffCode, DiffValue, Dimension,
-    Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue, Profile,
+    canonicalize_exclusive_with, canonicalize_io, canonicalize_subset, compare, diff_with_profile,
+    digest_io, equivalent, equivalent_with_profile, jcs_canonicalize, jcs_serialize,
+    ruby_canonical_digest, ruby_canonical_form, CanonicalizeOptions, CompareOptions, DiffCode,
+    DiffValue, Dimension, Error, ExclusiveC14nOptions, Format, JsonNumber, JsonValue, Profile,
 };
 use serde_json::Value;
 
@@ -218,6 +218,42 @@ fn digests_match_ruby_canon() {
         }
         .unwrap_or_else(|error| panic!("{name}: digest failed: {error}"));
         assert_eq!(actual, expected, "{name}: canonical digest");
+    }
+}
+
+/// The streaming digest section (moxml/canon-rs#18): every
+/// `streaming_digests` row is re-derived with the released Ruby canon
+/// gem's `Canon::Digest.digest_io` (the `jcs` lane for JSON) in
+/// `scripts/cross_runtime_identity.rb` and asserted here through the
+/// chunked Rust lane — the identity gate's Rust leg runs this test
+/// target.
+#[test]
+fn streaming_digest_goldens_match_ruby_canon() {
+    let gold = goldens();
+    let rows = gold["streaming_digests"].as_object().unwrap();
+    assert!(rows.len() >= 60, "streaming_digests corpus shrank");
+    for (name, case) in rows {
+        let input = case["input"].as_str().unwrap();
+        let format = match case["format"].as_str().unwrap() {
+            "xml" => Format::Xml,
+            "json" => Format::Json,
+            "yaml" => Format::Yaml,
+            "html" => Format::Html,
+            other => panic!("{name}: unexpected format {other}"),
+        };
+        let expected = case["digest"].as_str().unwrap();
+        let actual = digest_io(std::io::Cursor::new(input.as_bytes()), format)
+            .unwrap_or_else(|error| panic!("{name}: streaming digest failed: {error}"));
+        assert_eq!(actual, expected, "{name}: streaming digest");
+
+        let mut out = Vec::new();
+        canonicalize_io(std::io::Cursor::new(input.as_bytes()), &mut out, format)
+            .unwrap_or_else(|error| panic!("{name}: canonicalize_io failed: {error}"));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            canonical_form(format, input).unwrap(),
+            "{name}: streaming canonical form"
+        );
     }
 }
 

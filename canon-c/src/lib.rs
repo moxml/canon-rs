@@ -147,6 +147,9 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::JcsIntegerOutOfRange(_)
         | Error::JcsInvalidUtf16(_)
         | Error::YamlParse(_) => CanonStatus::Parse,
+        // Streaming I/O failures never cross the C ABI (it has no
+        // streaming entry point); the arm keeps the match exhaustive.
+        Error::Io(_) => CanonStatus::InvalidArgument,
     }
 }
 
