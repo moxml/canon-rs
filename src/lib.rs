@@ -6,9 +6,10 @@
 //!
 //! * [`Format::Xml`] — Inclusive Canonical XML 1.1 (C14N) with Ruby
 //!   canon's per-element blank-run classification
-//!   (`WhitespacePolicy.prune_ignorable_blanks`: a whitespace-only run
-//!   is dropped only as indentation between elements; it survives
-//!   after character data or as an element's only child, CDATA is
+//!   (`WhitespacePolicy.prune_ignorable_blanks`, libxml2 areBlanks: a
+//!   whitespace-only run is dropped only as indentation between
+//!   elements; it survives as an element's only child, after a text
+//!   sibling, or when the element's first kept child is text; CDATA is
 //!   literal, and `xml:space="preserve"` suspends the drop until
 //!   `xml:space="default"`), matching `Canon.digest_xml` byte-for-byte.
 //! * [`Format::Json`] — RFC 8785 JSON Canonicalization Scheme (JCS),

@@ -499,6 +499,12 @@ fn xml_writer_behaviour_contract() {
     assert_eq!(c14n("<r>  x  </r>"), "<r>  x  </r>");
     assert_eq!(c14n("<r> <![CDATA[ ]]> </r>"), "<r> </r>");
     assert_eq!(c14n("<r><![CDATA[a<b]]>t</r>"), "<r>a&lt;bt</r>");
+    // libxml2 areBlanks mixed-content checks (leptris/leptris#2605).
+    assert_eq!(c14n("<a><b/>x<c/>\n</a>"), "<a><b></b>x<c></c></a>");
+    assert_eq!(c14n("<a>x<b/>\n<c/>\n</a>"), "<a>x<b></b>\n<c></c>\n</a>");
+    assert_eq!(c14n("<a><b/>x\n</a>"), "<a><b></b>x\n</a>");
+    assert_eq!(c14n("<a><b/>x<!--c-->\n</a>"), "<a><b></b>x</a>");
+    assert_eq!(c14n("<a><b/><![CDATA[x]]>\n</a>"), "<a><b></b>x</a>");
 
     // xml:space="preserve" suspends the blank-run drop until "default".
     assert_eq!(

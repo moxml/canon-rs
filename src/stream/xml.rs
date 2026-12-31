@@ -8,10 +8,10 @@
 //! repeats the nearest rendered ancestor's value, attributes sorted by
 //! (namespace URI, local name), character data coalesced across parser
 //! chunks, whitespace-only runs classified per element exactly like the
-//! in-memory lane (`prune_ignorable_blanks`: a blank run is indentation
-//! between elements, and survives after character data or as an
-//! element's only child, `xml:space="preserve"` suspends the drop until
-//! `xml:space="default"`), comments dropped (or rendered under
+//! in-memory lane (`prune_ignorable_blanks`: libxml2 areBlanks — a
+//! blank run survives as an element's only child, after a text sibling,
+//! or when the element's first kept child is text; `xml:space="preserve"`
+//! suspends the drop until `xml:space="default"`), comments dropped (or rendered under
 //! `with_comments`), and document-level processing instructions emitted
 //! in document order separated by LF.
 //!
@@ -128,7 +128,8 @@ struct C14nWriter {
     scope_depth: usize,
     scope_stack: Vec<(usize, HashMap<String, String>)>,
     depth: usize,
-    has_text: Vec<bool>,
+    first_text: Vec<bool>,
+    prev_text: Vec<bool>,
     has_children: Vec<bool>,
     space_preserve: Vec<bool>,
     root_seen: bool,
@@ -148,7 +149,8 @@ impl C14nWriter {
             scope_depth: 0,
             scope_stack: Vec::new(),
             depth: 0,
-            has_text: Vec::new(),
+            first_text: Vec::new(),
+            prev_text: Vec::new(),
             has_children: Vec::new(),
             space_preserve: Vec::new(),
             root_seen: false,
@@ -179,9 +181,11 @@ impl C14nWriter {
             self.output_started = true;
         } else if self.depth > 0 {
             self.has_children[self.depth - 1] = true;
+            self.prev_text[self.depth - 1] = false;
         }
         self.depth += 1;
-        self.has_text.push(false);
+        self.first_text.push(false);
+        self.prev_text.push(false);
         self.has_children.push(false);
         if attributes.is_empty() {
             let inherited = self.space_preserve.last().copied().unwrap_or(false);
@@ -202,7 +206,8 @@ impl C14nWriter {
             return;
         }
         self.close_text(true);
-        self.has_text.pop();
+        self.first_text.pop();
+        self.prev_text.pop();
         self.has_children.pop();
         self.space_preserve.pop();
         if self.scope_depth == self.depth {
@@ -323,14 +328,18 @@ impl C14nWriter {
 
     fn attach_text(&mut self) {
         let depth = self.depth - 1;
-        self.has_text[depth] = true;
+        if !self.has_children[depth] {
+            self.first_text[depth] = true;
+        }
         self.has_children[depth] = true;
+        self.prev_text[depth] = true;
     }
 
     fn mark_child(&mut self) {
         if self.depth > 0 {
             let depth = self.depth - 1;
             self.has_children[depth] = true;
+            self.prev_text[depth] = false;
         }
     }
 
@@ -346,11 +355,15 @@ impl C14nWriter {
         }
         let depth = self.depth - 1;
         if self.space_preserve[depth]
-            || self.has_text[depth]
+            || self.prev_text[depth]
+            || self.first_text[depth]
             || (before_end_tag && !self.has_children[depth])
         {
-            self.has_text[depth] = true;
+            if !self.has_children[depth] {
+                self.first_text[depth] = true;
+            }
             self.has_children[depth] = true;
+            self.prev_text[depth] = true;
             match std::str::from_utf8(&pending) {
                 Ok(text) => write_text_escaped(&mut self.out, text),
                 Err(_) => {

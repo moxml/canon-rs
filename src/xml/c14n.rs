@@ -2,11 +2,12 @@
 //! engine, matching Ruby Canon's XML canonical forms: the inclusive
 //! lanes drop whitespace-only character runs under canon's own
 //! per-element classification (Ruby `WhitespacePolicy.prune_ignorable_blanks`
-//! — a blank run is indentation between elements, and survives after
-//! character data or as an element's only child; `xml:space="preserve"`
-//! suspends the drop until `xml:space="default"`, matching libxml2's
-//! areBlanks), relative namespace URIs are refused, and the canonical
-//! bytes match the Ruby reference processors.
+//! — libxml2 areBlanks: a blank run is indentation between elements,
+//! and survives as an element's only child, after a text sibling, or
+//! when the element's first kept child is text; `xml:space="preserve"`
+//! suspends the drop until `xml:space="default"`), relative namespace
+//! URIs are refused, and the canonical bytes match the Ruby reference
+//! processors.
 //!
 //! * [`canonicalize`] — inclusive C14N 1.1 (`Canon::Xml::C14n.canonicalize`).
 //! * [`canonicalize_exclusive`] / [`canonicalize_exclusive_with`] —
@@ -440,16 +441,16 @@ fn parse_c14n_data_model(xml: &str) -> Result<Document> {
 /// libxml2 areBlanks `xml:space` handling): drop the whitespace-only
 /// non-CDATA text nodes that are indentation between elements.
 ///
-/// A blank text node survives when an earlier sibling is a non-CDATA
-/// text node (the mixed-content state — once character data has
-/// attached to the element, later blank runs are content), when the
-/// node is the element's only child (a whitespace-only leaf such as
-/// `<spec>\n</spec>`), or when the element inherits
-/// `xml:space="preserve"` (suspended until a descendant sets
-/// `xml:space="default"`). A CDATA section is literal content, never a
-/// blank-run candidate, and does not enter the mixed-content state.
-/// Document-level children are not pruned (the data model carries no
-/// root text children).
+/// A blank text node survives when it is the element's only child (a
+/// whitespace-only leaf such as `<spec>\n</spec>`), when its
+/// immediately preceding kept sibling is a text node, when the
+/// element's first kept child is a text node (libxml2 `areBlanks`'
+/// last-child-text / first-child-text mixed-content checks), or when
+/// the element inherits `xml:space="preserve"` (suspended until a
+/// descendant sets `xml:space="default"`). A CDATA section is literal
+/// content, never a blank-run candidate, and never counts as a text
+/// node for the two text checks. Document-level children are not
+/// pruned (the data model carries no root text children).
 fn prune_ignorable_blanks(doc: &Document) -> Result<()> {
     if let Some(root) = doc.root() {
         prune_element_blanks(&root, false)?;
@@ -492,33 +493,42 @@ fn prune_element_blanks(element: &Element<'_>, inherited_preserve: bool) -> Resu
     if children.is_empty() {
         return Ok(());
     }
-    let mut seen_text = false;
+    let mut first_text = false;
+    let mut prev_text = false;
+    let mut kept_any = false;
     let only_child = children.len() == 1;
     for child in children {
-        match child.kind() {
+        let text_child = match child.kind() {
             NodeKind::Text => {
                 let content = child.text().unwrap_or_default();
                 // Ruby WhitespacePolicy::SAX_DROPPED: /[ \t\r\n]*/.
                 let blank = content
                     .chars()
                     .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-                if blank && !preserve && !(seen_text || only_child) {
+                if blank && !preserve && !(only_child || prev_text || first_text) {
                     child
                         .remove()
                         .map_err(|error| Error::C14n(error.to_string()))?;
                     continue;
                 }
-                seen_text = true;
+                true
             }
             NodeKind::Element => {
                 if let Some(child_element) = child.element() {
                     prune_element_blanks(&child_element, preserve)?;
                 }
+                false
             }
-            // CDATA is literal content (kept, and not mixed-content
-            // state); comments and PIs are kept and neither set state.
-            _ => {}
+            // CDATA is literal content (kept, but never a text node for
+            // the first/last-child checks); comments and PIs are kept
+            // and count as non-text children.
+            _ => false,
+        };
+        if !kept_any {
+            first_text = text_child;
+            kept_any = true;
         }
+        prev_text = text_child;
     }
     Ok(())
 }
