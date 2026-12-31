@@ -683,6 +683,77 @@ int main(void) {
                           strlen(rdfc_diff_b)),
           diff_needles, 3, "rdfc diff");
     }
+
+    /* Multi-document streams (moxml/canon#447): YAML multi-document and
+     * JSON Lines canonical forms, digests and equivalence. */
+    {
+      const char *yaml_docs = "b: 2\na: 1\n---\nc: 3\n";
+      const char *yaml_canonical = "---\na: 1\nb: 2\n---\nc: 3\n";
+      const char *yaml_two = "a: 1\n---\n";
+      const char *yaml_one = "a: 1\n";
+      const char *jsonl = "{\"b\":1,\"a\":2}\n{\"a\":3}\n";
+      const char *jsonl_canonical = "{\"a\":2,\"b\":1}\n{\"a\":3}\n";
+      const char *jsonl_a = "2\n1\n";
+      const char *jsonl_b = "1\n2\n";
+      const char *digest_rows[] = {"[\"", "\",\"", "\"]"};
+      const char *single = "{\"b\":1,\"a\":2}";
+      size_t len = 0;
+      const char *data;
+      canon_result *result;
+
+      expect_ok_str(canon_yaml_multidoc_canonical_form(yaml_docs,
+                                                       strlen(yaml_docs)),
+                    yaml_canonical, "yaml multidoc canonical form");
+      expect_ok_contains(
+          canon_yaml_multidoc_digests(yaml_docs, strlen(yaml_docs)),
+          digest_rows, 3, "yaml multidoc digests");
+
+      equal = -1;
+      status = canon_yaml_multidoc_equivalent(
+          yaml_docs, strlen(yaml_docs), yaml_docs, strlen(yaml_docs), &equal);
+      CHECK(status == CANON_OK && equal == 1);
+      equal = -1;
+      status = canon_yaml_multidoc_equivalent(
+          yaml_one, strlen(yaml_one), yaml_two, strlen(yaml_two), &equal);
+      CHECK(status == CANON_OK && equal == 0);
+
+      expect_ok_str(canon_jsonl_canonical_form(jsonl, strlen(jsonl), 0),
+                    jsonl_canonical, "jsonl canonical form");
+      expect_ok_str(canon_jsonl_canonical_form(jsonl_a, strlen(jsonl_a), 1),
+                    jsonl_b, "jsonl sorted-set form");
+      expect_ok_contains(canon_jsonl_digests(jsonl, strlen(jsonl)), digest_rows,
+                         3, "jsonl digests");
+
+      /* One-record JSON Lines digest equals the single-document JSON
+       * canonical digest. */
+      result = canon_jsonl_canonical_digest(single, strlen(single), 0);
+      data = ok_data(result, &len, ("jsonl one-record digest"));
+      if (data != NULL) {
+        canon_result *single_result =
+            canon_canonical_digest("json", single, strlen(single));
+        size_t single_len = 0;
+        const char *single_data =
+            ok_data(single_result, &single_len, "json digest");
+        if (single_data != NULL) {
+          CHECK(len == single_len && memcmp(data, single_data, len) == 0);
+        }
+        canon_result_free(single_result);
+      }
+      canon_result_free(result);
+
+      equal = -1;
+      status = canon_jsonl_equivalent(jsonl_a, strlen(jsonl_a), jsonl_b,
+                                      strlen(jsonl_b), 0, &equal);
+      CHECK(status == CANON_OK && equal == 0);
+      equal = -1;
+      status = canon_jsonl_equivalent(jsonl_a, strlen(jsonl_a), jsonl_b,
+                                      strlen(jsonl_b), 1, &equal);
+      CHECK(status == CANON_OK && equal == 1);
+
+      expect_error(
+          canon_jsonl_canonical_form("1\nnope\n", strlen("1\nnope\n"), 0),
+          CANON_ERROR_PARSE, "malformed jsonl line");
+    }
   }
 
   /* -- accessors and free semantics on NULL ----------------------------- */

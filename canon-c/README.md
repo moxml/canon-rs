@@ -128,6 +128,14 @@ example.exe
 | `canon_rdfc_canonical_digest(input, input_len)` | `canon_result *` | SHA-256 hex digest of the canonical N-Quads form |
 | `canon_rdfc_equivalent(first, first_len, second, second_len, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 (RDF dataset isomorphism) |
 | `canon_rdfc_diff(first, first_len, second, second_len)` | `canon_result *` | RDF dataset diff as JSON text (`equivalent`, `differences`) |
+| `canon_yaml_multidoc_canonical_form(input, input_len)` | `canon_result *` | Canonical YAML multi-document stream (each document canonicalized, concatenated) |
+| `canon_yaml_multidoc_canonical_digest(input, input_len)` | `canon_result *` | SHA-256 hex digest of the canonical YAML multi-document stream |
+| `canon_yaml_multidoc_digests(input, input_len)` | `canon_result *` | Per-document SHA-256 hex digests as a JSON array of strings |
+| `canon_yaml_multidoc_equivalent(first, first_len, second, second_len, out_equivalent)` | `canon_status` | Document-count-aware stream equivalence; sets `*out_equivalent` |
+| `canon_jsonl_canonical_form(input, input_len, sorted)` | `canon_result *` | Canonical JSON Lines stream (one JCS record per `\n`-terminated line; `sorted` non-zero selects sorted-set mode) |
+| `canon_jsonl_canonical_digest(input, input_len, sorted)` | `canon_result *` | SHA-256 hex digest of the canonical JSON Lines records (newline-free; one-record digest matches `canon_canonical_digest("json", ...)`) |
+| `canon_jsonl_digests(input, input_len)` | `canon_result *` | Per-record SHA-256 hex digests as a JSON array of strings |
+| `canon_jsonl_equivalent(first, first_len, second, second_len, sorted, out_equivalent)` | `canon_status` | JSON Lines equivalence (order-sensitive by default, sorted multiset when `sorted` is non-zero) |
 | `canon_equivalent(format, first, first_len, second, second_len, profile, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_diff(format, first, first_len, second, second_len, profile)` | `canon_result *` | Structured comparison as JSON text |
 | `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML/TOML/XML/HTML) as JSON text |

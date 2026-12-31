@@ -66,6 +66,23 @@
 //! datasets. N-Quads is a text format outside canon's XML/JSON/YAML/
 //! HTML [`Format`] surface, so it is exposed through these functions
 //! (and the `rdfc::` module) rather than a `Format` variant.
+//!
+//! # Multi-document streams
+//!
+//! [`multidoc`] canonicalizes stream containers whose documents are
+//! existing formats: YAML multi-document streams
+//! ([`yaml_multidoc_canonical_form`], [`yaml_multidoc_canonical_digest`],
+//! [`yaml_multidoc_digests`], [`yaml_multidoc_equivalent`]) and JSON
+//! Lines / NDJSON ([`jsonl_canonical_form`],
+//! [`jsonl_canonical_digest`], [`jsonl_digests`],
+//! [`jsonl_equivalent`], plus the `JsonlOptions::sorted` sorted-set
+//! dataset mode). Each document/record is canonicalized by the
+//! single-document canonicalizer; the stream canonical form is the
+//! deterministic concatenation (`---`-prefixed canonical YAML
+//! documents, or one `\n`-terminated JCS record per line). Bounded
+//! memory IO lanes (`yaml_multidoc_digest_io`,
+//! `yaml_multidoc_canonicalize_io`, `jsonl_digest_io`,
+//! `jsonl_canonicalize_io`) read from a `std::io::Read`.
 
 pub mod cbor;
 mod compare;
@@ -74,6 +91,7 @@ mod format;
 mod html;
 mod json;
 pub mod merge;
+pub mod multidoc;
 pub mod patch;
 pub mod rdfc;
 pub mod semantic;
@@ -101,6 +119,14 @@ pub use error::{Error, Result};
 pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
 pub use merge::{merge, merge_with_options, Conflict, ConflictReason, MergeOptions, MergeResult};
+pub use multidoc::{
+    jsonl_canonical_digest, jsonl_canonical_digest_with, jsonl_canonical_form,
+    jsonl_canonical_form_with, jsonl_canonicalize_io, jsonl_canonicalize_io_with, jsonl_digest_io,
+    jsonl_digest_io_with, jsonl_digests, jsonl_digests_with, jsonl_equivalent,
+    jsonl_equivalent_with, yaml_multidoc_canonical_digest, yaml_multidoc_canonical_form,
+    yaml_multidoc_canonicalize_io, yaml_multidoc_digest_io, yaml_multidoc_digests,
+    yaml_multidoc_equivalent, JsonlOptions,
+};
 pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
 pub use rdfc::{
     RdfcCanonicalization, RdfcDiffResult, RdfcDifference, RdfcDifferenceKind, RdfcOptions,

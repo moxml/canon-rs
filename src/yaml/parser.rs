@@ -38,6 +38,60 @@ pub fn parse(input: &str) -> Result<YamlValue> {
     node_to_value(root, &mut visiting)
 }
 
+/// Parses every document of a YAML stream into [`YamlValue`] trees,
+/// in stream order (the multi-document counterpart of [`parse`],
+/// matching Ruby `Psych.parse_stream` document boundaries):
+///
+/// * a single-document input yields a length-1 vec;
+/// * a document-less stream (empty, whitespace-only, or comments
+///   only) yields the empty vec;
+/// * a bare `---` / `...` empty document yields [`YamlValue::Null`];
+/// * a trailing `---` opens one more (null) document;
+/// * a malformed document fails the whole parse.
+///
+/// More than [`crate::multidoc::MAX_DOCUMENTS`] documents is refused
+/// with [`Error::SizeLimitExceeded`] (`kind: "multidoc_documents"`).
+///
+/// # Errors
+///
+/// Returns [`Error::YamlParse`] for syntax errors or unknown anchors,
+/// [`Error::YamlUnsupported`] for constructs outside the supported
+/// canonical subset (timestamps, custom tags), and
+/// [`Error::SizeLimitExceeded`] past the document-count limit.
+pub fn parse_documents(input: &str) -> Result<Vec<YamlValue>> {
+    let doc = match Document::parse(input.as_bytes()) {
+        Ok(doc) => doc,
+        Err(error) => {
+            // The engine reports a document-less stream (empty,
+            // whitespace-only, or comments only) as a NULL document;
+            // the multi-document walk reads it as zero documents.
+            if matches!(error.kind(), ErrorKind::Unknown(0)) {
+                return Ok(Vec::new());
+            }
+            return Err(Error::YamlParse(error.to_string()));
+        }
+    };
+    let count = doc.document_count();
+    let limit = crate::multidoc::MAX_DOCUMENTS;
+    if count > limit {
+        return Err(Error::SizeLimitExceeded {
+            kind: "multidoc_documents".to_string(),
+            actual: count,
+            limit,
+        });
+    }
+    let mut values = Vec::with_capacity(count);
+    for index in 0..count {
+        let Some(root) = doc.root(index) else {
+            values.push(YamlValue::Null);
+            continue;
+        };
+        let mut visiting = HashSet::new();
+        values.push(node_to_value(root, &mut visiting)?);
+    }
+    Ok(values)
+}
+
 fn node_to_value(node: Node<'_>, visiting: &mut HashSet<u32>) -> Result<YamlValue> {
     match node.kind() {
         NodeKind::Alias => {

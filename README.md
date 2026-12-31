@@ -7,7 +7,9 @@ YAML, TOML, and HTML, plus the semantic tree diff (INSERT / DELETE / UPDATE /
 MOVE operations) — byte-identical to the Ruby `canon` gem — RFC 8949
 Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
 diff), and W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
-N-Quads, digest, equivalence and diff for N-Quads datasets. It is a standalone
+N-Quads, digest, equivalence and diff for N-Quads datasets, plus
+multi-document stream canonicalization for YAML multi-document streams
+and JSON Lines. It is a standalone
 crate (package `canon-rs`, library `canon_rs`, MSRV 1.85). The per-language
 bindings live in their own repositories: [canon](https://github.com/moxml/canon)
 (Ruby), [canon-py](https://github.com/moxml/canon-py) (Python, PyPI) and
@@ -232,6 +234,10 @@ error as every YAML surface); `"string"` is refused like `canonical_form`.
 `finish` consumes the stream: calling `update` or `finish` afterwards
 throws a JS error.
 
+The multi-document stream exports are listed under "Multi-document
+streams" below (`jsonl_*` work in the bundle; `yaml_multidoc_*` refuse
+like every YAML surface).
+
 #### Binding contract (Python)
 
 canon-py wraps the same state machines: `digest_io(file_like, format)`
@@ -246,6 +252,127 @@ wrappers. The contract matches Ruby's `Canon::Digest.digest_io` /
 canon-rs's JCS form (`canonical_digest(Format::Json)`), as above.
 Bindings should surface `Error::Io` for reader/writer failures and keep
 the typed refusals (relative namespace URI, duplicate key, …) verbatim.
+
+### Multi-document streams (YAML multi-document and JSON Lines)
+
+The `multidoc` module (and the crate-root functions re-exported from it,
+moxml/canon#447 / moxml/canon-rs#42) canonicalizes stream containers whose
+documents are existing formats: YAML multi-document streams (`---`
+separated) and JSON Lines / NDJSON. Every document or record is
+canonicalized by the single-document canonicalizer
+(`canonical_form(Format::Yaml, …)` / RFC 8785 JCS); the stream canonical
+form is the deterministic framing of those canonical documents.
+
+```rust
+use canon_rs::{
+    jsonl_canonical_digest, jsonl_canonical_form, jsonl_equivalent, jsonl_equivalent_with,
+    yaml_multidoc_canonical_form, yaml_multidoc_digests, yaml_multidoc_equivalent,
+    JsonlOptions,
+};
+
+// YAML multi-document stream: each document canonicalized, concatenated.
+let yaml = yaml_multidoc_canonical_form("b: 2\na: 1\n---\nc: 3\n")?;
+assert_eq!(yaml, "---\na: 1\nb: 2\n---\nc: 3\n");
+let digests = yaml_multidoc_digests("b: 2\na: 1\n---\nc: 3\n")?; // per-document SHA-256
+assert_eq!(digests.len(), 2);
+assert!(yaml_multidoc_equivalent("a: 1\n---\nb: 2\n", "a: 1\n---\nb: 2\n")?);
+assert!(!yaml_multidoc_equivalent("a: 1\n", "a: 1\n---\n")?); // count-aware
+
+// JSON Lines: one JCS canonical JSON per line, each terminated with \n.
+let jsonl = jsonl_canonical_form("{\"b\":1,\"a\":2}\n[2, 1]\n")?;
+assert_eq!(jsonl, "{\"a\":2,\"b\":1}\n[2,1]\n");
+// One-record digest equals the single-document JSON canonical digest.
+assert_eq!(
+    jsonl_canonical_digest("{\"b\":1,\"a\":2}\n")?,
+    canon_rs::canonical_digest(canon_rs::Format::Json, "{\"b\":1,\"a\":2}")?
+);
+// Order-sensitive by default; sorted-set dataset mode ignores order.
+assert!(!jsonl_equivalent("1\n2\n", "2\n1\n")?);
+assert!(jsonl_equivalent_with("1\n2\n", "2\n1\n", &JsonlOptions::sorted())?);
+# Ok::<(), canon_rs::Error>(())
+```
+
+**YAML multi-document streams** (`yaml_multidoc_*`):
+
+* Document boundaries follow Ruby `Psych.parse_stream`: a document-less
+  stream (empty, whitespace-only, or comments only) is **zero**
+  documents; a bare `---` is one null document (`--- \n`); a trailing
+  `---` opens one more null document; `...` document-end markers are
+  input syntax only and never appear in the output.
+* The canonical stream is the concatenation of each document's
+  single-document canonical form (which already starts with `---` and
+  ends with `\n`), so a one-document stream is byte-identical to
+  `canonical_form(Format::Yaml, input)` and a document-less stream is
+  `""`. Re-canonicalizing the output reproduces it.
+* `yaml_multidoc_canonical_digest` is the SHA-256 hex of the canonical
+  stream bytes; `yaml_multidoc_digests` returns the SHA-256 hex of each
+  document's canonical form in stream order (for one document, equal to
+  `canonical_digest(Format::Yaml, input)`).
+* `yaml_multidoc_equivalent` is **document-count-aware**: true when both
+  streams have the same number of documents and each corresponding
+  document has the same canonical form. Two documents are never
+  equivalent to one, even if the text matches.
+* `yaml_multidoc_canonicalize_io(reader, writer)` and
+  `yaml_multidoc_digest_io(reader)` run the yeptris chunked event
+  recorder in multi-document mode (document-at-a-time: memory bounded by
+  one document plus one input chunk), producing the same bytes/digest as
+  the in-memory functions.
+
+**JSON Lines / NDJSON** (`jsonl_*`):
+
+* Each line is one RFC 8259 JSON text, canonicalized with RFC 8785 JCS.
+  Records are separated by `\n`; `\r\n` is accepted and normalized to
+  `\n`; a trailing `\n` terminates the last record rather than opening an
+  empty one. A blank (or whitespace-only) line is not a record and is
+  refused with `Error::JsonlParse` carrying the 1-based `line`.
+* The canonical form is one canonical JSON value per line, each
+  terminated with `\n` (`""` for zero records).
+* The canonical digest is the SHA-256 hex of the canonical records
+  joined by `\n` **without** the final line terminator. A one-record
+  stream therefore has the same digest as
+  `canonical_digest(Format::Json, record)`, and the digest does not
+  depend on whether the input ends with a newline. Zero records hash the
+  empty input. `jsonl_digests` returns the per-record SHA-256 hex
+  digests (of each canonical record, no newline) in canonical order.
+* Order-sensitive by default: record order is significant for the
+  canonical form, digest and equivalence. `JsonlOptions::sorted()` (the
+  `sorted` argument of the `_with` functions and the wasm/C entry points)
+  selects the sorted-set dataset mode: canonical records are sorted
+  bytewise before emission/hashing/comparison, so reordered streams are
+  equivalent. Duplicate records are preserved (a sorted multiset).
+* `jsonl_canonicalize_io[_with](reader, writer, options)` and
+  `jsonl_digest_io[_with](reader, options)` read one record at a time:
+  order-sensitive mode is bounded by the longest record; sorted mode
+  buffers all canonical records to sort them.
+* A malformed record is refused with `Error::JsonlParse { line, message }`
+  (the underlying JCS refusal message, e.g. duplicate key, `> 2^53`
+  integer, lone surrogate, trailing characters, non-UTF-8 bytes).
+
+**Hazard limits** (`canon_rs::multidoc`): `MAX_DOCUMENTS` (1,000,000)
+YAML documents (`Error::SizeLimitExceeded` kind `"multidoc_documents"`),
+`MAX_RECORDS` (1,000,000) JSON Lines records (`"jsonl_lines"`), and
+`MAX_RECORD_BYTES` (64 MiB) per JSON Lines record in the streaming
+reader (`"jsonl_record_bytes"`).
+
+**Wasm exports** (snake_case): `yaml_multidoc_canonical_form`,
+`yaml_multidoc_canonical_digest`, `yaml_multidoc_digests`,
+`yaml_multidoc_equivalent` (all refuse in the bundle, which has no YAML
+engine), and `jsonl_canonical_form(input, sorted)`,
+`jsonl_canonical_digest(input, sorted)`, `jsonl_digests(input)`,
+`jsonl_equivalent(first, second, sorted)`.
+
+**C ABI exports**: `canon_yaml_multidoc_canonical_form`,
+`canon_yaml_multidoc_canonical_digest`, `canon_yaml_multidoc_digests`
+(JSON array of strings), `canon_yaml_multidoc_equivalent`,
+`canon_jsonl_canonical_form(input, len, sorted)`,
+`canon_jsonl_canonical_digest(input, len, sorted)`, `canon_jsonl_digests`
+(JSON array of strings), `canon_jsonl_equivalent(..., sorted, out)`.
+
+**Cross-runtime identity**: the Ruby gem (moxml/canon#447) adds the
+shared `tests/fixtures/conformance.json` multi-document rows; canon-rs
+pins the same rules in `tests/multidoc.rs`. The canonical stream rules
+above (YAML concatenation, JSONL `\n`-terminated form, and the
+newline-free digest) are the parity contract.
 
 ### Exclusive C14N and subset canonicalization
 
@@ -1228,6 +1355,12 @@ refused like every YAML surface); it returns JSON text with `merged`,
 `theirs`, with absent values as `null`).
 The streaming face is exposed as the `DigestStream` and `CanonicalStream`
 classes (`update` / `finish` chunked feed; see "Streaming" above).
+The multi-document stream face is exposed as `jsonl_canonical_form(input,
+sorted)`, `jsonl_canonical_digest(input, sorted)`, `jsonl_digests(input)`,
+`jsonl_equivalent(first, second, sorted)` and the
+`yaml_multidoc_canonical_form` / `yaml_multidoc_canonical_digest` /
+`yaml_multidoc_digests` / `yaml_multidoc_equivalent` functions (refused
+in the bundle: no YAML engine).
 Refusals surface as JS errors carrying the typed error's message; the
 bundle ships without YAML and TOML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
@@ -1264,6 +1397,11 @@ Exports: `canon_canonical_form`, `canon_canonical_bytes`,
 `canon_cbor_equivalent`, `canon_cbor_diff` (JSON text),
 `canon_rdfc_canonicalize`, `canon_rdfc_canonical_digest`,
 `canon_rdfc_equivalent`, `canon_rdfc_diff` (JSON text),
+`canon_yaml_multidoc_canonical_form`,
+`canon_yaml_multidoc_canonical_digest`, `canon_yaml_multidoc_digests`
+(JSON array text), `canon_yaml_multidoc_equivalent`,
+`canon_jsonl_canonical_form`, `canon_jsonl_canonical_digest`,
+`canon_jsonl_digests` (JSON array text), `canon_jsonl_equivalent`,
 `canon_equivalent`, `canon_diff` (JSON text), `canon_merge` (JSON text:
 `merged`, `clean`, `conflicts`), `canon_patch_generate`,
 `canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate` —

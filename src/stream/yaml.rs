@@ -6,11 +6,15 @@
 //! by item — each item is canonicalized and emitted the moment it
 //! completes; any other document shape (mapping, scalar, empty) is
 //! held as one root value and emitted at document end (one container,
-//! never the whole stream). Only the first document of a stream is
-//! read. Anchors, aliases and merge keys (`<<`) resolve with the same
-//! rules as the in-memory lane: explicit keys win over merged ones,
-//! earlier merge sources win over later, and duplicate keys are
-//! last-wins.
+//! never the whole stream). The single-document lane reads only the
+//! first document of a stream (matching `YAML.safe_load`); the
+//! multi-document lane (`YamlStream::new_multidoc`, used by the
+//! `yaml_multidoc_*` IO functions) keeps emitting one canonical form
+//! per document, resetting anchors and root state at every document
+//! boundary, and emits nothing for a document-less stream. Anchors,
+//! aliases and merge keys (`<<`) resolve with the same rules as the
+//! in-memory lane: explicit keys win over merged ones, earlier merge
+//! sources win over later, and duplicate keys are last-wins.
 //!
 //! The engine's chunked recorder steps document-at-a-time (its pending
 //! buffer holds the current document until the closing `---` / `...`
@@ -75,6 +79,16 @@ struct YamlBuilder {
     header_emitted: bool,
     finalized: bool,
     done: bool,
+    /// Multi-document mode: keep reading past the first document's
+    /// `DOCUMENT_END`, emitting one canonical form per document (the
+    /// `yaml_multidoc_*` stream lane). Single-document mode stops at
+    /// the first document, matching `YAML.safe_load`.
+    multidoc: bool,
+    /// A `DOCUMENT_START` was seen and its `DOCUMENT_END` has not been
+    /// processed yet.
+    in_document: bool,
+    /// Documents closed so far (multi-document hazard count).
+    documents: usize,
 }
 
 impl YamlBuilder {
@@ -93,10 +107,29 @@ impl YamlBuilder {
                 break;
             }
             match record.type_ {
-                YEPTRIS_EV_DOCUMENT_START => self.root_state = Some(RootState::Pending),
+                YEPTRIS_EV_DOCUMENT_START => {
+                    if self.multidoc {
+                        self.reset_document();
+                    }
+                    self.in_document = true;
+                    self.root_state = Some(RootState::Pending);
+                }
                 YEPTRIS_EV_DOCUMENT_END => {
+                    self.documents += 1;
+                    if self.multidoc && self.documents > crate::multidoc::MAX_DOCUMENTS {
+                        return Err(Error::SizeLimitExceeded {
+                            kind: "multidoc_documents".to_string(),
+                            actual: self.documents,
+                            limit: crate::multidoc::MAX_DOCUMENTS,
+                        });
+                    }
                     self.finalize_document(sink);
-                    self.done = true;
+                    self.in_document = false;
+                    if self.multidoc {
+                        self.reset_document();
+                    } else {
+                        self.done = true;
+                    }
                 }
                 YEPTRIS_EV_SEQUENCE_START => {
                     let anchor = anchor_name(record, arena);
@@ -274,6 +307,18 @@ impl YamlBuilder {
             }
         }
     }
+
+    /// Clears the per-document state after a document closed so the
+    /// next document of a multi-document stream starts clean (anchors
+    /// are document-scoped).
+    fn reset_document(&mut self) {
+        self.stack.clear();
+        self.anchors.clear();
+        self.root_state = None;
+        self.root_value = None;
+        self.header_emitted = false;
+        self.finalized = false;
+    }
 }
 
 fn assign_entry(entries: &mut Vec<(YamlValue, YamlValue)>, key: YamlValue, value: YamlValue) {
@@ -359,9 +404,24 @@ pub(crate) struct YamlStream {
 
 impl YamlStream {
     pub(crate) fn new() -> Result<Self> {
+        Self::with_multidoc(false)
+    }
+
+    /// Multi-document lane: every document of the stream is emitted
+    /// (the single-document lane stops at the first document). A
+    /// document-less stream emits nothing.
+    pub(crate) fn new_multidoc() -> Result<Self> {
+        Self::with_multidoc(true)
+    }
+
+    fn with_multidoc(multidoc: bool) -> Result<Self> {
+        let builder = YamlBuilder {
+            multidoc,
+            ..YamlBuilder::default()
+        };
         Ok(YamlStream {
             recorder: YeptrisRecorder::new()?,
-            builder: YamlBuilder::default(),
+            builder,
         })
     }
 
@@ -393,9 +453,16 @@ impl StreamEngine for YamlStream {
         }
         let status = self.recorder.feed(&[], true);
         self.drain(status, sink)?;
-        // A document-less stream (empty or comment-only input) closes
-        // without a DocumentEnd event: finalize it as nil.
-        if !self.builder.finalized {
+        if self.builder.multidoc {
+            // Only an open document (one that saw DOCUMENT_START without
+            // DOCUMENT_END) is finalized; a document-less stream is
+            // zero documents and emits nothing.
+            if self.builder.in_document && !self.builder.finalized {
+                self.builder.finalize_document(sink);
+            }
+        } else if !self.builder.finalized {
+            // A document-less stream (empty or comment-only input) closes
+            // without a DocumentEnd event: finalize it as nil.
             self.builder.finalize_document(sink);
         }
         self.builder.done = true;

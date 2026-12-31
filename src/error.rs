@@ -41,6 +41,15 @@ pub enum Error {
     /// reported by the teptris engine, with its 1-based line and
     /// column.
     TomlParse(String),
+    /// Malformed JSON Lines input: a record failed to parse or
+    /// canonicalize. `line` is the 1-based line number of the failing
+    /// record; `message` carries the underlying refusal.
+    JsonlParse {
+        /// 1-based line number of the failing record.
+        line: usize,
+        /// Underlying refusal message.
+        message: String,
+    },
     /// Malformed CBOR input: a truncated item, invalid UTF-8 in a text
     /// string, reserved additional information, an invalid simple value,
     /// a break stop code outside an indefinite-length item, or trailing
@@ -106,7 +115,8 @@ pub enum Error {
     /// `toml_nodes`).
     SizeLimitExceeded {
         /// Limit kind (`node_count`, `cbor_depth`, `cbor_nodes`,
-        /// `rdfc_quads`, `rdfc_depth`, `toml_depth`, `toml_nodes`).
+        /// `rdfc_quads`, `rdfc_depth`, `toml_depth`, `toml_nodes`,
+        /// `multidoc_documents`, `jsonl_lines`, `jsonl_record_bytes`).
         kind: String,
         /// Actual observed size.
         actual: usize,
@@ -152,6 +162,9 @@ impl fmt::Display for Error {
                 write!(f, "unsupported YAML construct: {message}")
             }
             Error::TomlParse(message) => write!(f, "TOML parse error: {message}"),
+            Error::JsonlParse { line, message } => {
+                write!(f, "JSON Lines parse error on line {line}: {message}")
+            }
             Error::CborParse(message) => write!(f, "CBOR parse error: {message}"),
             Error::CborDuplicateKey(key) => {
                 write!(f, "CBOR duplicate map key: {key}")

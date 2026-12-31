@@ -167,6 +167,13 @@ fn create_yaml_engine() -> Result<Box<dyn StreamEngine>> {
     Ok(Box::new(yaml::YamlStream::new()?))
 }
 
+/// The multi-document YAML streaming engine: emits the canonical form
+/// of every document in the stream (the `yaml_multidoc_*` IO lanes).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn yaml_multidoc_engine() -> Result<Box<dyn StreamEngine>> {
+    Ok(Box::new(yaml::YamlStream::new_multidoc()?))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn create_yaml_engine() -> Result<Box<dyn StreamEngine>> {
     Err(crate::yaml_unavailable_in_wasm())
@@ -236,12 +243,18 @@ impl DigestStream {
     /// canonical form) and the wasm bundle's YAML refusal.
     pub fn new(format: Format) -> Result<Self> {
         let engine = create_engine(format, &CanonicalizeOptions::default())?;
-        Ok(DigestStream {
+        Ok(Self::from_engine(engine))
+    }
+
+    /// Wraps a crate-internal streaming engine (the multi-document
+    /// lanes: `yaml_multidoc_*` and `jsonl_*`).
+    pub(crate) fn from_engine(engine: Box<dyn StreamEngine>) -> Self {
+        DigestStream {
             engine,
             hasher: Sha256::new(),
             buffer: Vec::new(),
             error: None,
-        })
+        }
     }
 
     /// Feeds the next chunk of input.
@@ -339,11 +352,17 @@ impl CanonicalStream {
     /// canonical form) and the wasm bundle's YAML refusal.
     pub fn new_with(format: Format, options: &CanonicalizeOptions) -> Result<Self> {
         let engine = create_engine(format, options)?;
-        Ok(CanonicalStream {
+        Ok(Self::from_engine(engine))
+    }
+
+    /// Wraps a crate-internal streaming engine (the multi-document
+    /// lanes: `yaml_multidoc_*` and `jsonl_*`).
+    pub(crate) fn from_engine(engine: Box<dyn StreamEngine>) -> Self {
+        CanonicalStream {
             engine,
             output: Vec::new(),
             error: None,
-        })
+        }
     }
 
     /// Feeds the next chunk of input and returns the canonical bytes
@@ -402,8 +421,14 @@ impl CanonicalStream {
 /// Returns the format's typed refusal for malformed or refused input,
 /// [`Error::Io`] when reading fails, [`Error::UnsupportedFormat`] for
 /// `Format::String`, and the wasm bundle's YAML refusal.
-pub fn digest_io<R: Read>(mut reader: R, format: Format) -> Result<String> {
-    let mut stream = DigestStream::new(format)?;
+pub fn digest_io<R: Read>(reader: R, format: Format) -> Result<String> {
+    let stream = DigestStream::new(format)?;
+    digest_stream_io(reader, stream)
+}
+
+/// Drives a pre-built [`DigestStream`] over `reader` (the multi-document
+/// lanes share this read loop).
+pub(crate) fn digest_stream_io<R: Read>(mut reader: R, mut stream: DigestStream) -> Result<String> {
     let mut chunk = [0u8; READ_CHUNK];
     loop {
         let read = reader
@@ -438,12 +463,22 @@ pub fn canonicalize_io<R: Read, W: Write>(reader: R, writer: W, format: Format) 
 ///
 /// As [`canonicalize_io`].
 pub fn canonicalize_io_with<R: Read, W: Write>(
-    mut reader: R,
-    mut writer: W,
+    reader: R,
+    writer: W,
     format: Format,
     options: &CanonicalizeOptions,
 ) -> Result<()> {
-    let mut stream = CanonicalStream::new_with(format, options)?;
+    let stream = CanonicalStream::new_with(format, options)?;
+    canonicalize_stream_io(reader, writer, stream)
+}
+
+/// Drives a pre-built [`CanonicalStream`] from `reader` into `writer`
+/// (the multi-document lanes share this copy loop).
+pub(crate) fn canonicalize_stream_io<R: Read, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    mut stream: CanonicalStream,
+) -> Result<()> {
     let mut chunk = [0u8; READ_CHUNK];
     loop {
         let read = reader

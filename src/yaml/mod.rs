@@ -6,8 +6,8 @@ mod parser;
 
 pub use compare::{compare_with, compare_with_options};
 pub use emitter::canonical_form;
-pub use parser::parse;
 pub(crate) use parser::resolve_scalar;
+pub use parser::{parse, parse_documents};
 
 /// Canonical YAML bytes for an already-parsed value (key-sorted
 /// `YamlFormatter` dump).
