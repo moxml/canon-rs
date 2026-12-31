@@ -52,6 +52,16 @@
 //! decoded data model. CBOR is binary, so it is exposed through these
 //! byte-slice functions (and the `cbor::` module) rather than the
 //! `&str`-based [`Format`] surface.
+//!
+//! # RDF Dataset Canonicalization 1.0 (RDFC-1.0)
+//!
+//! [`rdfc`] implements W3C RDF Dataset Canonicalization 1.0 (formerly
+//! URDNA2015) for N-Quads datasets: [`rdfc_canonicalize`] (canonical
+//! N-Quads), [`rdfc_canonical_digest`] (SHA-256 hex of the canonical
+//! N-Quads), [`rdfc_equivalent`] and [`rdfc_diff`] over canonical
+//! datasets. N-Quads is a text format outside canon's XML/JSON/YAML/
+//! HTML [`Format`] surface, so it is exposed through these functions
+//! (and the `rdfc::` module) rather than a `Format` variant.
 
 pub mod cbor;
 mod compare;
@@ -61,6 +71,7 @@ mod html;
 mod json;
 pub mod merge;
 pub mod patch;
+pub mod rdfc;
 pub mod semantic;
 pub mod stream;
 mod util;
@@ -85,6 +96,9 @@ pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
 pub use merge::{merge, Conflict, ConflictReason, MergeResult};
 pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
+pub use rdfc::{
+    RdfcCanonicalization, RdfcDiffResult, RdfcDifference, RdfcDifferenceKind, RdfcOptions,
+};
 pub use semantic::{
     semantic_diff, semantic_diff_json, semantic_diff_json_with_options, semantic_diff_with_options,
     semantic_equivalent, semantic_equivalent_with_options, AttributeChange, AttributeOrderChange,
@@ -322,6 +336,50 @@ pub fn cbor_equivalent(first: &[u8], second: &[u8]) -> Result<bool> {
 /// Returns a typed [`Error`] for malformed input.
 pub fn cbor_diff(first: &[u8], second: &[u8]) -> Result<CborDiffResult> {
     cbor::diff(first, second)
+}
+
+/// W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical N-Quads
+/// form of an N-Quads document (see the [`rdfc`] module for the
+/// algorithm and limits).
+///
+/// # Errors
+///
+/// Returns [`Error::NQuadsParse`] for malformed N-Quads,
+/// [`Error::Rdfc`] when the Hash N-Degree Quads work budget is exhausted,
+/// and [`Error::SizeLimitExceeded`] past a hazard limit.
+pub fn rdfc_canonicalize(input: &str) -> Result<String> {
+    rdfc::canonicalize(input)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical N-Quads form of an
+/// N-Quads document.
+///
+/// # Errors
+///
+/// As [`rdfc_canonicalize`].
+pub fn rdfc_canonical_digest(input: &str) -> Result<String> {
+    rdfc::canonical_digest(input)
+}
+
+/// True when two N-Quads documents describe equivalent RDF datasets
+/// (identical canonical N-Quads forms; blank node labels are renamed
+/// canonically, every other term must match).
+///
+/// # Errors
+///
+/// As [`rdfc_canonicalize`] for either input.
+pub fn rdfc_equivalent(first: &str, second: &str) -> Result<bool> {
+    rdfc::equivalent(first, second)
+}
+
+/// Structured statement-level comparison of two N-Quads documents over
+/// their canonical N-Quads forms.
+///
+/// # Errors
+///
+/// As [`rdfc_canonicalize`] for either input.
+pub fn rdfc_diff(first: &str, second: &str) -> Result<RdfcDiffResult> {
+    rdfc::diff(first, second)
 }
 
 /// True when `first` and `second` are equivalent under the format's

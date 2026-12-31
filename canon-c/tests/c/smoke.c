@@ -558,6 +558,49 @@ int main(void) {
           canon_cbor_diff("\x01", 1, "\xf9\x3c\x00", 3), needles, 2,
           "cbor diff integer vs float");
     }
+
+    /* RDF Dataset Canonicalization 1.0 (RDFC-1.0): blank node _:x is
+     * issued c14n0 and the statements sort into code point order. */
+    {
+      const char *rdfc_input =
+          "<urn:s> <urn:p> _:x .\n<urn:s> <urn:p> <urn:o> .\n";
+      const char *rdfc_expected = "<urn:s> <urn:p> <urn:o> .\n"
+                                  "<urn:s> <urn:p> _:c14n0 .\n";
+      const char *rdfc_relabeled =
+          "<urn:s> <urn:p> _:zzz .\n<urn:s> <urn:p> <urn:o> .\n";
+      const char *rdfc_bad = "<urn:s> <urn:p> <urn:o>";
+      const char *rdfc_diff_a = "<urn:s> <urn:p> <urn:a> .\n";
+      const char *rdfc_diff_b = "<urn:s> <urn:p> <urn:b> .\n";
+      const char *diff_needles[] = {"\"equivalent\":false",
+                                    "\"kind\":\"missing_quad\"",
+                                    "\"kind\":\"extra_quad\""};
+      size_t rdfc_len = 0;
+      const char *rdfc_data;
+      canon_result *rdfc_result;
+
+      rdfc_result = canon_rdfc_canonicalize(rdfc_input, strlen(rdfc_input));
+      rdfc_data = ok_data(rdfc_result, &rdfc_len, "rdfc canonicalize");
+      if (rdfc_data != NULL) {
+        CHECK(rdfc_len == strlen(rdfc_expected));
+        CHECK(rdfc_len == strlen(rdfc_expected) &&
+              memcmp(rdfc_data, rdfc_expected, rdfc_len) == 0);
+      }
+      canon_result_free(rdfc_result);
+
+      equal = -1;
+      status = canon_rdfc_equivalent(rdfc_input, strlen(rdfc_input),
+                                     rdfc_relabeled, strlen(rdfc_relabeled),
+                                     &equal);
+      CHECK(status == CANON_OK && equal == 1);
+
+      expect_error(canon_rdfc_canonicalize(rdfc_bad, strlen(rdfc_bad)),
+                   CANON_ERROR_PARSE, "malformed n-quads");
+
+      expect_ok_contains(
+          canon_rdfc_diff(rdfc_diff_a, strlen(rdfc_diff_a), rdfc_diff_b,
+                          strlen(rdfc_diff_b)),
+          diff_needles, 3, "rdfc diff");
+    }
   }
 
   /* -- accessors and free semantics on NULL ----------------------------- */

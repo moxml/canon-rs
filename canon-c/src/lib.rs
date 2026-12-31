@@ -47,9 +47,11 @@ use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, cbor_canonical_digest as rs_cbor_digest,
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
-    jcs_canonicalize, merge::merge, patch, ruby_canonical_digest, ruby_canonical_form,
+    jcs_canonicalize, merge::merge, patch, rdfc_canonical_digest as rs_rdfc_digest,
+    rdfc_canonicalize as rs_rdfc_canonicalize, rdfc_diff as rs_rdfc_diff,
+    rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest, ruby_canonical_form,
     CborDiffResult, ComparisonResult, DiffValue, Error, Format, JsonNumber, JsonValue, MergeResult,
-    Profile,
+    Profile, RdfcDiffResult,
 };
 use serde_json::{json, Map, Value};
 
@@ -152,10 +154,16 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::YamlParse(_)
         | Error::CborParse(_)
         | Error::CborDuplicateKey(_)
-        | Error::CborNotDeterministic(_) => CanonStatus::Parse,
-        // A CBOR document past the nesting or node count hazard limit is a
-        // malformed-input refusal like any other CBOR parse failure.
-        Error::SizeLimitExceeded { kind, .. } if kind.starts_with("cbor_") => CanonStatus::Parse,
+        | Error::CborNotDeterministic(_)
+        | Error::NQuadsParse(_)
+        | Error::Rdfc(_) => CanonStatus::Parse,
+        // A CBOR or N-Quads document past a hazard limit is a
+        // malformed-input refusal like any other parse failure.
+        Error::SizeLimitExceeded { kind, .. }
+            if kind.starts_with("cbor_") || kind.starts_with("rdfc_") =>
+        {
+            CanonStatus::Parse
+        }
         // Streaming I/O failures never cross the C ABI (it has no
         // streaming entry point); the arm keeps the match exhaustive.
         // The semantic tree diff node-count guard is a caller
@@ -536,6 +544,78 @@ pub extern "C" fn canon_cbor_diff(
     })
 }
 
+// -- RDF Dataset Canonicalization 1.0 (RDFC-1.0) ---------------------------
+
+/// W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical N-Quads
+/// form of an N-Quads document (UTF-8 text).
+#[no_mangle]
+pub extern "C" fn canon_rdfc_canonicalize(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_rdfc_canonicalize(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Lowercase SHA-256 hex digest of the canonical N-Quads form of an
+/// N-Quads document (64 ASCII bytes, no newline).
+#[no_mangle]
+pub extern "C" fn canon_rdfc_canonical_digest(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_rdfc_digest(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// True when two N-Quads documents describe equivalent RDF datasets
+/// (same canonical N-Quads form). Writes 1 or 0 to `out_equivalent`.
+#[no_mangle]
+pub extern "C" fn canon_rdfc_equivalent(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+    out_equivalent: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_equivalent.is_null() {
+            return Err(AbiError::invalid("out_equivalent is NULL"));
+        }
+        let first = unsafe { parse_text(first, first_len, "first") }?;
+        let second = unsafe { parse_text(second, second_len, "second") }?;
+        let equivalent = rs_rdfc_equivalent(first, second).map_err(abi_error)?;
+        unsafe { *out_equivalent = c_int::from(equivalent) };
+        Ok(())
+    })
+}
+
+/// Structured RDF dataset comparison as JSON text: `equivalent` and
+/// `differences` (each `graph`, `kind`, `message`, `statement`; object
+/// keys sorted).
+#[no_mangle]
+pub extern "C" fn canon_rdfc_diff(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let first = unsafe { parse_text(first, first_len, "first") }?;
+        let second = unsafe { parse_text(second, second_len, "second") }?;
+        let result = rs_rdfc_diff(first, second).map_err(abi_error)?;
+        Ok(rdfc_diff_json(&result).into_bytes())
+    })
+}
+
 // -- comparison ------------------------------------------------------------
 
 /// True when `first` and `second` are canonically equivalent under
@@ -873,6 +953,26 @@ fn cbor_diff_json(result: &CborDiffResult) -> String {
                 "path": difference.path.as_str(),
                 "value_a": difference.value_a.as_deref(),
                 "value_b": difference.value_b.as_deref(),
+            })
+        })
+        .collect();
+    json!({
+        "differences": differences,
+        "equivalent": result.equivalent,
+    })
+    .to_string()
+}
+
+fn rdfc_diff_json(result: &RdfcDiffResult) -> String {
+    let differences: Vec<Value> = result
+        .differences
+        .iter()
+        .map(|difference| {
+            json!({
+                "graph": difference.graph.as_str(),
+                "kind": difference.kind.as_str(),
+                "message": difference.message.as_str(),
+                "statement": difference.statement.as_str(),
             })
         })
         .collect();

@@ -12,8 +12,9 @@ use canon::{
     canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_last_error, canon_merge,
     canon_merge_generate, canon_merge_patch, canon_patch_apply, canon_patch_generate,
     canon_result_data, canon_result_free, canon_result_len, canon_result_status,
-    canon_ruby_canonical_digest, canon_ruby_canonical_form, canon_string_free, canon_version,
-    CanonResult, CanonStatus, ABI_VERSION,
+    canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff,
+    canon_rdfc_equivalent, canon_ruby_canonical_digest, canon_ruby_canonical_form,
+    canon_string_free, canon_version, CanonResult, CanonStatus, ABI_VERSION,
 };
 
 fn cstr(text: &str) -> CString {
@@ -700,4 +701,159 @@ fn cbor_refusals_and_argument_checks() {
 
     let result = canon_cbor_diff(ptr::null(), 1, ptr::null(), 0);
     assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+}
+
+#[test]
+fn rdfc_canonical_nquads_surface() {
+    // W3C RDFC-1.0 Recommendation, Section 4.4.2 Example 2 (unique
+    // hashes): _:e0 hashes below _:e1 so e0 -> c14n0, e1 -> c14n1.
+    let input = concat!(
+        "<http://example.com/#p> <http://example.com/#q> _:e0 .\n",
+        "<http://example.com/#p> <http://example.com/#r> _:e1 .\n",
+        "_:e0 <http://example.com/#s> <http://example.com/#u> .\n",
+        "_:e1 <http://example.com/#t> <http://example.com/#u> .\n",
+    );
+    let expected = concat!(
+        "<http://example.com/#p> <http://example.com/#q> _:c14n0 .\n",
+        "<http://example.com/#p> <http://example.com/#r> _:c14n1 .\n",
+        "_:c14n0 <http://example.com/#s> <http://example.com/#u> .\n",
+        "_:c14n1 <http://example.com/#t> <http://example.com/#u> .\n",
+    );
+    let result = canon_rdfc_canonicalize(ptr_of(input), input.len());
+    assert_eq!(result_text(result), expected);
+
+    // The canonical form is a fixed point.
+    let result = canon_rdfc_canonicalize(ptr_of(expected), expected.len());
+    assert_eq!(result_text(result), expected);
+
+    // Digest: SHA-256 of the canonical N-Quads, identical for both.
+    let digest_input = String::from_utf8(result_bytes(canon_rdfc_canonical_digest(
+        ptr_of(input),
+        input.len(),
+    )))
+    .expect("hex digest");
+    let digest_canonical = String::from_utf8(result_bytes(canon_rdfc_canonical_digest(
+        ptr_of(expected),
+        expected.len(),
+    )))
+    .expect("hex digest");
+    assert_eq!(digest_input, digest_canonical);
+    assert_eq!(digest_input.len(), 64);
+    assert!(digest_input
+        .chars()
+        .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+    let empty = String::from_utf8(result_bytes(canon_rdfc_canonical_digest(ptr::null(), 0)))
+        .expect("empty digest");
+    assert_eq!(
+        empty,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+
+    // Blank node relabeling does not change dataset equivalence.
+    let relabeled = concat!(
+        "_:zz1 <http://example.com/#s> <http://example.com/#u> .\n",
+        "_:zz2 <http://example.com/#t> <http://example.com/#u> .\n",
+        "<http://example.com/#p> <http://example.com/#r> _:zz2 .\n",
+        "<http://example.com/#p> <http://example.com/#q> _:zz1 .\n",
+    );
+    let mut equal: c_int = -1;
+    let status = canon_rdfc_equivalent(
+        ptr_of(input),
+        input.len(),
+        ptr_of(relabeled),
+        relabeled.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+    equal = -1;
+    let status = canon_rdfc_equivalent(
+        ptr_of(input),
+        input.len(),
+        ptr_of(expected),
+        expected.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+
+    // A changed literal is a different dataset.
+    let changed = "<urn:s> <urn:p> \"b\" .\n";
+    let original = "<urn:s> <urn:p> \"a\" .\n";
+    equal = -1;
+    let status = canon_rdfc_equivalent(
+        ptr_of(original),
+        original.len(),
+        ptr_of(changed),
+        changed.len(),
+        &mut equal,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 0);
+
+    // Structured diff JSON: statement-level, grouped by graph.
+    let diff = canon_rdfc_diff(
+        ptr_of(original),
+        original.len(),
+        ptr_of(changed),
+        changed.len(),
+    );
+    let diff_text = result_text(diff);
+    let parsed: serde_json::Value = serde_json::from_str(&diff_text).expect("diff JSON");
+    assert_eq!(parsed["equivalent"], serde_json::Value::Bool(false));
+    let differences = parsed["differences"].as_array().expect("differences array");
+    assert_eq!(differences.len(), 2);
+    assert_eq!(differences[0]["kind"], "missing_quad");
+    assert_eq!(differences[0]["graph"], "");
+    assert_eq!(differences[0]["statement"], "<urn:s> <urn:p> \"a\" .");
+    assert_eq!(differences[1]["kind"], "extra_quad");
+    assert_eq!(differences[1]["statement"], "<urn:s> <urn:p> \"b\" .");
+}
+
+#[test]
+fn rdfc_refusals_and_argument_checks() {
+    // Malformed N-Quads is a parse error.
+    let malformed = "<urn:s> <urn:p> <urn:o>\n";
+    let result = canon_rdfc_canonicalize(ptr_of(malformed), malformed.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+    let relative_iri = "<urn:s> <urn:p> <relative> .\n";
+    let result = canon_rdfc_canonicalize(ptr_of(relative_iri), relative_iri.len());
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    // Empty input (NULL with length 0) is a valid empty dataset.
+    let result = canon_rdfc_canonicalize(ptr::null(), 0);
+    assert_eq!(result_text(result), "");
+
+    // Invalid UTF-8 input is an invalid argument.
+    let invalid_utf8 = [0xffu8];
+    let result = canon_rdfc_canonicalize(invalid_utf8.as_ptr().cast(), invalid_utf8.len());
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+
+    // NULL with non-zero length is an invalid argument.
+    let result = canon_rdfc_canonicalize(ptr::null(), 1);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+
+    let mut equal: c_int = -1;
+    let status = canon_rdfc_equivalent(ptr::null(), 0, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(equal, 1);
+    let status = canon_rdfc_equivalent(ptr::null(), 1, ptr::null(), 0, &mut equal);
+    assert_eq!(status, CanonStatus::InvalidArgument);
+    let bad = "<urn:s>\n";
+    let status = canon_rdfc_equivalent(ptr::null(), 0, ptr_of(bad), bad.len(), &mut equal);
+    assert_eq!(status, CanonStatus::Parse);
+    let good = "<urn:s> <urn:p> <urn:o> .\n";
+    let status = canon_rdfc_equivalent(
+        ptr_of(good),
+        good.len(),
+        ptr_of(good),
+        good.len(),
+        ptr::null_mut(),
+    );
+    assert_eq!(status, CanonStatus::InvalidArgument);
+
+    let result = canon_rdfc_diff(ptr::null(), 1, ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+    let result = canon_rdfc_diff(ptr_of(bad), bad.len(), ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
 }

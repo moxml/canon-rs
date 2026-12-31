@@ -4,8 +4,10 @@
  * Canonicalization, canonical digests, equivalence, structured comparison,
  * structural three-way merge and patch (RFC 6902, RFC 5261, RFC 7396) for
  * XML, JSON, YAML and HTML, plus RFC 8949 Section 4.2.1 deterministic CBOR
- * encoding, digest, equivalence and diff for binary CBOR, backed by the one
- * Rust implementation (canon-rs).
+ * encoding, digest, equivalence and diff for binary CBOR, and W3C RDF
+ * Dataset Canonicalization 1.0 (RDFC-1.0) canonical N-Quads, digest,
+ * equivalence and diff for N-Quads datasets, backed by the one Rust
+ * implementation (canon-rs).
  *
  * ABI version
  * -----------
@@ -58,6 +60,10 @@
  *   pointer with length 0 is the empty input (refused by the CBOR parser);
  *   a NULL pointer with non-zero length is CANON_ERROR_INVALID_ARGUMENT.
  *   The canon_cbor_canonical_form payload is binary CBOR, not text.
+ * - The canon_rdfc_* functions take (pointer, length) UTF-8 N-Quads text
+ *   pairs like every other text surface. A NULL pointer with length 0 is
+ *   the empty document (a valid empty dataset); a NULL pointer with
+ *   non-zero length is CANON_ERROR_INVALID_ARGUMENT.
  *
  * Error handling
  * --------------
@@ -83,10 +89,12 @@
  * CANON_ERROR_UNSUPPORTED      unsupported format, profile, patch format
  *                              (HTML has no patch layer) or merge format
  *                              (only JSON and YAML merge)
- * CANON_ERROR_PARSE            malformed XML/HTML/JSON/YAML/CBOR, a C14N or
- *                              JCS refusal, an unsupported YAML construct,
- *                              a CBOR duplicate map key, or a CBOR document
- *                              past the nesting/node hazard limit
+ * CANON_ERROR_PARSE            malformed XML/HTML/JSON/YAML/CBOR/N-Quads, a
+ *                              C14N or JCS refusal, an unsupported YAML
+ *                              construct, a CBOR duplicate map key, an
+ *                              RDFC-1.0 work-budget refusal (dataset
+ *                              poisoning defense), or a CBOR/RDFC document
+ *                              past a hazard limit
  * CANON_ERROR_PATCH            a patch operation failed, or a document
  *                              cannot be expressed as the requested patch
  *                              format
@@ -232,6 +240,42 @@ CANON_API canon_status canon_cbor_equivalent(const char *first,
  * and differences (each path, kind, message, value_a, value_b). kind is
  * "missing_node", "extra_node", "type_mismatch" or "value_mismatch". */
 CANON_API canon_result *canon_cbor_diff(const char *first,
+                                        size_t first_len,
+                                        const char *second,
+                                        size_t second_len);
+
+/* -- RDF Dataset Canonicalization 1.0 (RDFC-1.0) ------------------------- */
+
+/* W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical N-Quads form
+ * of a strict N-Quads document (input: UTF-8 text, input_len bytes). The
+ * payload is the canonical N-Quads text: blank nodes relabeled c14n0,
+ * c14n1, ..., statements sorted into code point order, each ending
+ * " .\n"; empty input yields the empty payload. */
+CANON_API canon_result *canon_rdfc_canonicalize(const char *input,
+                                                size_t input_len);
+
+/* Lowercase SHA-256 hex digest of the canonical N-Quads form of input
+ * (64 ASCII bytes, no newline). */
+CANON_API canon_result *canon_rdfc_canonical_digest(const char *input,
+                                                    size_t input_len);
+
+/* Sets *out_equivalent to 1 when first and second describe equivalent
+ * RDF datasets (identical canonical N-Quads forms: blank node labels are
+ * renamed canonically, every other term must match), 0 otherwise, and
+ * returns CANON_OK. */
+CANON_API canon_status canon_rdfc_equivalent(const char *first,
+                                             size_t first_len,
+                                             const char *second,
+                                             size_t second_len,
+                                             int *out_equivalent);
+
+/* Structured RDF dataset comparison as JSON text (object keys sorted):
+ * equivalent and differences (each graph, kind, message, statement).
+ * graph is "" for the default graph or the canonical graph term
+ * (e.g. "<urn:g>", "_:c14n0"); kind is "missing_quad" or "extra_quad";
+ * statement is the canonical N-Quads statement without the trailing
+ * newline. */
+CANON_API canon_result *canon_rdfc_diff(const char *first,
                                         size_t first_len,
                                         const char *second,
                                         size_t second_len);

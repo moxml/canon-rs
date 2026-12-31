@@ -124,6 +124,10 @@ example.exe
 | `canon_cbor_canonical_digest(input, input_len)` | `canon_result *` | SHA-256 hex digest of the canonical CBOR bytes |
 | `canon_cbor_equivalent(first, first_len, second, second_len, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_cbor_diff(first, first_len, second, second_len)` | `canon_result *` | CBOR diff as JSON text (`equivalent`, `differences`) |
+| `canon_rdfc_canonicalize(input, input_len)` | `canon_result *` | W3C RDFC-1.0 canonical N-Quads for an N-Quads document |
+| `canon_rdfc_canonical_digest(input, input_len)` | `canon_result *` | SHA-256 hex digest of the canonical N-Quads form |
+| `canon_rdfc_equivalent(first, first_len, second, second_len, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 (RDF dataset isomorphism) |
+| `canon_rdfc_diff(first, first_len, second, second_len)` | `canon_result *` | RDF dataset diff as JSON text (`equivalent`, `differences`) |
 | `canon_equivalent(format, first, first_len, second, second_len, profile, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_diff(format, first, first_len, second, second_len, profile)` | `canon_result *` | Structured comparison as JSON text |
 | `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML) as JSON text |
@@ -145,7 +149,10 @@ example.exe
 `"html5"`); `NULL` or `""` selects `"default"`. The `canon_cbor_*`
 functions take raw `(pointer, length)` byte pairs (CBOR is binary, never
 validated as UTF-8); `canon_cbor_canonical_form` returns the canonical
-CBOR bytes as a binary payload.
+CBOR bytes as a binary payload. The `canon_rdfc_*` functions take UTF-8
+N-Quads text pairs (strict N-Quads: malformed input is
+`CANON_ERROR_PARSE`); `canon_rdfc_diff` reports `graph`, `kind`
+(`missing_quad` / `extra_quad`), `message` and `statement` per difference.
 
 ## Memory and error model
 

@@ -16,7 +16,9 @@ use crate::{
     canonicalize_subset, cbor_canonical_digest as rs_cbor_canonical_digest,
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
-    jcs_canonicalize as rs_jcs_canonicalize, ruby_canonical_digest as rs_ruby_canonical_digest,
+    jcs_canonicalize as rs_jcs_canonicalize, rdfc_canonical_digest as rs_rdfc_canonical_digest,
+    rdfc_canonicalize as rs_rdfc_canonicalize, rdfc_diff as rs_rdfc_diff,
+    rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest as rs_ruby_canonical_digest,
     ruby_canonical_form as rs_ruby_canonical_form, semantic_diff_json_with_options,
     semantic_equivalent_with_options, CanonicalizeOptions, ComparisonResult, DiffValue, Error,
     ExclusiveC14nOptions, Format, MatchBy, Profile, SemanticDiffOptions,
@@ -592,6 +594,52 @@ pub fn cbor_diff(first: &[u8], second: &[u8]) -> Result<String, JsError> {
                 "message": difference.message.as_str(),
                 "value_a": difference.value_a.as_deref(),
                 "value_b": difference.value_b.as_deref(),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "equivalent": result.equivalent,
+        "differences": differences,
+    })
+    .to_string())
+}
+
+// -- RDF Dataset Canonicalization 1.0 (RDFC-1.0) ---------------------------
+
+/// W3C RDF Dataset Canonicalization 1.0 canonical N-Quads form of an
+/// N-Quads document.
+#[wasm_bindgen]
+pub fn rdfc_canonicalize(input: &str) -> Result<String, JsError> {
+    rs_rdfc_canonicalize(input).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical N-Quads form of an
+/// N-Quads document.
+#[wasm_bindgen]
+pub fn rdfc_canonical_digest(input: &str) -> Result<String, JsError> {
+    rs_rdfc_canonical_digest(input).map_err(js_err)
+}
+
+/// True when two N-Quads documents describe equivalent RDF datasets.
+#[wasm_bindgen]
+pub fn rdfc_equivalent(first: &str, second: &str) -> Result<bool, JsError> {
+    rs_rdfc_equivalent(first, second).map_err(js_err)
+}
+
+/// Structured RDF dataset comparison as JSON text: `equivalent` and
+/// `differences` (each `graph`, `kind`, `message`, `statement`).
+#[wasm_bindgen]
+pub fn rdfc_diff(first: &str, second: &str) -> Result<String, JsError> {
+    let result = rs_rdfc_diff(first, second).map_err(js_err)?;
+    let differences: Vec<serde_json::Value> = result
+        .differences
+        .iter()
+        .map(|difference| {
+            serde_json::json!({
+                "graph": difference.graph.as_str(),
+                "kind": difference.kind.as_str(),
+                "message": difference.message.as_str(),
+                "statement": difference.statement.as_str(),
             })
         })
         .collect();
