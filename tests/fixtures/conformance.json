@@ -2938,7 +2938,7 @@
       "input": "<a xml:base=\"http://example.org/\"><b xml:base=\"sub/x\">t</b></a>",
       "xpath": "//b",
       "with_comments": false,
-      "canonical": "<b xml:base=\"sub/x\">t</b>"
+      "canonical": "<b xml:base=\"http://example.org/sub/x\">t</b>"
     },
     "relative-uri-error": {
       "input": "<root xmlns:bad=\"relative/uri\"><b/></root>",

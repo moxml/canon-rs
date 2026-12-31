@@ -212,6 +212,40 @@ fn subset_canonicalization_semantics() {
         .unwrap(),
         "<d xml:base=\"http://example.org/a/b/\">t</d>"
     );
+    // REC-xml-c14n11 section 2.4: the fixed-up xml:base joins the
+    // omitted ancestors' values with the element's own xml:base and
+    // replaces it on the attribute axis (sorted with the attributes).
+    assert_eq!(
+        canonicalize_subset(
+            "<a xml:base=\"http://example.org/\"><b xml:base=\"sub/x\">t</b></a>",
+            "//b",
+            false
+        )
+        .unwrap(),
+        "<b xml:base=\"http://example.org/sub/x\">t</b>"
+    );
+    assert_eq!(
+        canonicalize_subset(
+            "<doc xml:base=\"http://example.org/a/\" xml:lang=\"en\">\
+             <e6 xml:base=\"b/\" a=\"1\"><x/></e6></doc>",
+            "//e6",
+            false
+        )
+        .unwrap(),
+        "<e6 a=\"1\" xml:base=\"http://example.org/a/b/\" xml:lang=\"en\">\
+         <x></x></e6>"
+    );
+    // An apex xml:base with no omitted ancestor carrying one is an
+    // ordinary attribute and stays unchanged.
+    assert_eq!(
+        canonicalize_subset(
+            "<doc><e6 xml:base=\"/x/\" a=\"1\"><x/></e6></doc>",
+            "//e6",
+            false
+        )
+        .unwrap(),
+        "<e6 a=\"1\" xml:base=\"/x/\"><x></x></e6>"
+    );
 }
 
 #[test]

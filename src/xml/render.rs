@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::model::{AttributeNode, NodeId, NodeType, XmlModel};
+use super::model::{AttributeNode, NodeId, NodeType, XmlModel, XML_NAMESPACE_URI};
 
 pub(crate) fn render_exclusive_subset(
     model: &XmlModel,
@@ -449,6 +449,24 @@ impl<'m> Renderer<'m> {
             let inherited = self.collect_inherited_attributes(element_id, omitted_ancestors);
             attributes.extend(inherited);
         }
+        // C14N 1.1 section 2.4 xml:base fixup: the fixed-up value joins
+        // the omitted ancestors' xml:base values with the element's own
+        // xml:base (if any) and replaces it on the attribute axis; an
+        // empty result removes the attribute.
+        if in_node_set && self.xml_base_fixup && !omitted_ancestors.is_empty() {
+            if let Some(fixed) = fixup_xml_base(self.model, element_id, omitted_ancestors) {
+                attributes.retain(|attribute| !attribute.xml_base());
+                if !fixed.is_empty() {
+                    attributes.push(AttributeNode {
+                        name: "base".to_string(),
+                        prefix: Some("xml".to_string()),
+                        namespace_uri: Some(XML_NAMESPACE_URI.to_string()),
+                        value: fixed,
+                        in_node_set: true,
+                    });
+                }
+            }
+        }
         attributes.sort_by(compare_attribute_nodes);
         for attribute in &attributes {
             self.output.push(' ');
@@ -456,23 +474,6 @@ impl<'m> Renderer<'m> {
             self.output.push_str("=\"");
             self.output.push_str(&encode_attribute(&attribute.value));
             self.output.push('"');
-        }
-        if in_node_set && self.xml_base_fixup && !omitted_ancestors.is_empty() {
-            if let Some(fixed) = fixup_xml_base(self.model, element_id, omitted_ancestors) {
-                if !fixed.is_empty() {
-                    let has_base = self
-                        .model
-                        .node(element_id)
-                        .attributes
-                        .iter()
-                        .any(AttributeNode::xml_base);
-                    if !has_base {
-                        self.output.push_str(" xml:base=\"");
-                        self.output.push_str(&encode_attribute(&fixed));
-                        self.output.push('"');
-                    }
-                }
-            }
         }
     }
 }
@@ -712,6 +713,19 @@ fn fixup_xml_base(
     omitted_ancestors: &[NodeId],
 ) -> Option<String> {
     if omitted_ancestors.is_empty() {
+        return None;
+    }
+    // The fixup only applies when at least one omitted ancestor carries
+    // an xml:base attribute (REC-xml-c14n11 section 2.4); an apex's own
+    // xml:base alone is an ordinary attribute.
+    let has_ancestor_base = omitted_ancestors.iter().any(|&ancestor| {
+        model
+            .node(ancestor)
+            .attributes
+            .iter()
+            .any(AttributeNode::xml_base)
+    });
+    if !has_ancestor_base {
         return None;
     }
     let mut values = Vec::new();
