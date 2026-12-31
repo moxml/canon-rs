@@ -254,7 +254,7 @@ func main() {
 			"<r></r>", "xml empty element")
 		check(C.canon_last_error() == nil, "successful call clears the last error")
 
-		unsupported := C.CString("toml")
+		unsupported := C.CString("ini")
 		defer C.free(unsafe.Pointer(unsupported))
 		x := C.CString("x")
 		defer C.free(unsafe.Pointer(x))
