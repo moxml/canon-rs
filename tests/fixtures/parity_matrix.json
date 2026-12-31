@@ -731,6 +731,10 @@
             "wasm:diff",
             "wasm:equivalent",
             "wasm:jcs_canonicalize",
+            "wasm:jsonl_canonical_digest",
+            "wasm:jsonl_canonical_form",
+            "wasm:jsonl_digests",
+            "wasm:jsonl_equivalent",
             "wasm:merge",
             "wasm:merge_generate",
             "wasm:merge_options",
@@ -748,7 +752,11 @@
             "wasm:semantic_equivalent",
             "wasm:version",
             "wasm:xml_c14n_subset",
-            "wasm:xml_excl_c14n"
+            "wasm:xml_excl_c14n",
+            "wasm:yaml_multidoc_canonical_digest",
+            "wasm:yaml_multidoc_canonical_form",
+            "wasm:yaml_multidoc_digests",
+            "wasm:yaml_multidoc_equivalent"
           ]
         }
       },
@@ -773,6 +781,10 @@
             "c_abi:canon_diff",
             "c_abi:canon_equivalent",
             "c_abi:canon_jcs_canonicalize",
+            "c_abi:canon_jsonl_canonical_digest",
+            "c_abi:canon_jsonl_canonical_form",
+            "c_abi:canon_jsonl_digests",
+            "c_abi:canon_jsonl_equivalent",
             "c_abi:canon_last_error",
             "c_abi:canon_merge",
             "c_abi:canon_merge_generate",
@@ -791,7 +803,11 @@
             "c_abi:canon_ruby_canonical_digest",
             "c_abi:canon_ruby_canonical_form",
             "c_abi:canon_string_free",
-            "c_abi:canon_version"
+            "c_abi:canon_version",
+            "c_abi:canon_yaml_multidoc_canonical_digest",
+            "c_abi:canon_yaml_multidoc_canonical_form",
+            "c_abi:canon_yaml_multidoc_digests",
+            "c_abi:canon_yaml_multidoc_equivalent"
           ]
         }
       },
