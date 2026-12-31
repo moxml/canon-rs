@@ -9,6 +9,7 @@
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsError;
 
+use crate::stream::{CanonicalStream as RsCanonicalStream, DigestStream as RsDigestStream};
 use crate::{
     canonical_bytes as rs_canonical_bytes, canonical_digest as rs_canonical_digest,
     canonical_form_with as rs_canonical_form_with, canonicalize_exclusive_with,
@@ -180,6 +181,93 @@ pub fn xml_excl_c14n(
 #[wasm_bindgen]
 pub fn xml_c14n_subset(xml: &str, xpath: &str, with_comments: bool) -> Result<String, JsError> {
     canonicalize_subset(xml, xpath, with_comments).map_err(js_err)
+}
+
+/// The streaming SHA-256 digest state machine: `new DigestStream(format)`,
+/// feed the document in chunks with `update(chunk)`, then `finish()`
+/// returns the lowercase SHA-256 hex digest of the canonical form — the
+/// same value `canonicalDigest` returns for the concatenated input,
+/// computed without holding the document.
+#[wasm_bindgen]
+pub struct DigestStream {
+    inner: Option<RsDigestStream>,
+}
+
+#[wasm_bindgen]
+impl DigestStream {
+    /// Starts a digest stream for `format` (`xml`, `json`, `html`,
+    /// `html4`, `html5`; YAML is refused in the wasm bundle).
+    #[wasm_bindgen(constructor)]
+    pub fn new(format: &str) -> Result<DigestStream, JsError> {
+        let inner = RsDigestStream::new(format_from(format)?).map_err(js_err)?;
+        Ok(DigestStream { inner: Some(inner) })
+    }
+
+    /// Feeds the next chunk of input bytes (`Uint8Array`).
+    pub fn update(&mut self, chunk: &[u8]) -> Result<(), JsError> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Err(JsError::new("DigestStream has already finished"));
+        };
+        inner.update(chunk).map_err(js_err)
+    }
+
+    /// Completes the stream and returns the lowercase SHA-256 hex
+    /// digest of the canonical form. The stream cannot be used after
+    /// finishing.
+    pub fn finish(&mut self) -> Result<String, JsError> {
+        let Some(inner) = self.inner.take() else {
+            return Err(JsError::new("DigestStream has already finished"));
+        };
+        inner.finish().map_err(js_err)
+    }
+}
+
+/// The streaming canonical-form writer state machine:
+/// `new CanonicalStream(format)` (or `CanonicalStream.with_comments(format)`),
+/// feed the document in chunks — `update(chunk)` returns the canonical
+/// bytes that chunk completed — and `finish()` returns the trailing
+/// bytes. The concatenation is byte-identical to `canonicalForm` for
+/// the concatenated input.
+#[wasm_bindgen]
+pub struct CanonicalStream {
+    inner: Option<RsCanonicalStream>,
+}
+
+#[wasm_bindgen]
+impl CanonicalStream {
+    /// Starts a canonical stream for `format` with the default options
+    /// (XML comments dropped).
+    #[wasm_bindgen(constructor)]
+    pub fn new(format: &str) -> Result<CanonicalStream, JsError> {
+        let inner = RsCanonicalStream::new(format_from(format)?).map_err(js_err)?;
+        Ok(CanonicalStream { inner: Some(inner) })
+    }
+
+    /// Starts a canonical stream retaining XML comments (the
+    /// `canonicalForm(format, content, true)` shape).
+    pub fn with_comments(format: &str) -> Result<CanonicalStream, JsError> {
+        let options = CanonicalizeOptions::with_comments();
+        let inner = RsCanonicalStream::new_with(format_from(format)?, &options).map_err(js_err)?;
+        Ok(CanonicalStream { inner: Some(inner) })
+    }
+
+    /// Feeds the next chunk of input bytes (`Uint8Array`) and returns
+    /// the canonical bytes it completed (possibly empty).
+    pub fn update(&mut self, chunk: &[u8]) -> Result<Vec<u8>, JsError> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Err(JsError::new("CanonicalStream has already finished"));
+        };
+        inner.update(chunk).map_err(js_err)
+    }
+
+    /// Completes the stream and returns the remaining canonical bytes
+    /// (possibly empty). The stream cannot be used after finishing.
+    pub fn finish(&mut self) -> Result<Vec<u8>, JsError> {
+        let Some(inner) = self.inner.take() else {
+            return Err(JsError::new("CanonicalStream has already finished"));
+        };
+        inner.finish().map_err(js_err)
+    }
 }
 
 /// RFC 8785 JCS canonicalization of JSON text.

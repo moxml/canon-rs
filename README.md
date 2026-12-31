@@ -15,6 +15,7 @@ stable C ABI (`libcanon`) lives in [`canon-c/`](canon-c/README.md).
 ```rust
 use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, canonical_form_with,
+    canonicalize_io, digest_io,
     diff, diff_with_profile, equivalent, equivalent_with_profile,
     ruby_canonical_digest, ruby_canonical_form,
     CanonicalizeOptions, CompareOptions, Format, Profile,
@@ -115,6 +116,103 @@ is distinct from RFC 8785 JCS, so for `Format::Json`,
 `canonical_digest(Format::Json, doc)` is the SHA-256 of the JCS form, while
 `ruby_canonical_digest(Format::Json, doc)` is the SHA-256 of Ruby's formatted
 form (the W5.3 digest stability pin). For XML and YAML both functions agree.
+
+### Streaming (canonical digest and writer)
+
+The streaming lane computes the canonical form and its SHA-256 digest
+while the document is read in bounded-size chunks (64 KiB reads), never
+holding the document as a whole:
+
+```rust
+use canon_rs::{canonicalize_io, digest_io, Format};
+use std::fs::File;
+
+// Digest a reader without loading the document:
+let digest = digest_io(File::open("doc.xml")?, Format::Xml)?; // == canonical_digest(Format::Xml, whole)
+
+// Stream the canonical bytes into a writer:
+let mut out = File::create("doc.c14n.xml")?;
+canonicalize_io(File::open("doc.xml")?, &mut out, Format::Xml)?; // == canonical_form(Format::Xml, whole)
+
+// Or drive the chunked state machines directly (the wasm / bindings shape):
+let mut stream = canon_rs::DigestStream::new(Format::Json)?;
+stream.update(br#"{"b":"#)?;
+stream.update(br#"1,"a":2}"#)?;
+let digest = stream.finish()?;
+
+let mut stream = canon_rs::CanonicalStream::new(Format::Xml)?;
+let mut out = Vec::new();
+out.extend(stream.update(b"<r b=\"2\" a=\"1\">")?);
+out.extend(stream.finish()?);
+assert_eq!(out, b"<r a=\"1\" b=\"2\"></r>");
+```
+
+`digest_io(reader, format)` returns the same lowercase SHA-256 hex digest
+as `canonical_digest(format, whole)` and `canonicalize_io(reader, writer,
+format)` produces the same bytes as `canonical_form(format, whole)`;
+`canonicalize_io_with(..., &options)` carries
+`CanonicalizeOptions::with_comments()` for XML. `DigestStream` and
+`CanonicalStream` are the chunk-fed state machines the I/O helpers are
+built on: `new(format)` (plus `CanonicalStream::new_with(format,
+&options)`), `update(chunk)` returning the canonical bytes that chunk
+completed (empty when none), and `finish()` returning the trailing bytes
+/ the digest. After a refusal every later `update` repeats the error and
+`finish` returns the original error.
+
+| Format | Streaming lane | Memory | Parity notes |
+| --- | --- | --- | --- |
+| `Xml` | leptris chunked SAX recorder → inclusive C14N writer (namespace rendering, attribute sort, per-element blank-run classification, `xml:space`, escaping — the in-memory lane's rules) | constant: parser depth + one chunk's events | byte-identical on the conformance corpus outside one ledgered SAX-seam case: `y="&#9;"` arrives expanded as a literal tab and normalizes to a space, where the in-memory parse keeps the reference and C14N re-escapes `&#x9;` (`tab-in-attribute` in `tests/streaming.rs`) |
+| `Json` | chunked RFC 8259 tokenizer emitting RFC 8785 JCS (`canonical_form(Format::Json)`) | bounded by the largest object (arrays and scalars stream) | identical bytes and refusals (duplicate keys, lone surrogates, non-finite numbers, `> 2^53` integers, trailing content); the streaming tokenizer enforces the engine's `MAX_DEPTH = 1000` nesting guard (Ruby `Canon::Digest::JsonStream::MAX_DEPTH`) while the in-memory recursive parser has no explicit guard |
+| `Yaml` | yeptris chunked event recorder → canon's canonical YAML emitter (key sort, anchors/aliases, merges); top-level sequence items stream, first document only | bounded by one document (the engine steps document-at-a-time) | identical bytes on the conformance corpus |
+| `Html` / `Html4` / `Html5` | no streaming lane: the input is read whole and the in-memory canonical form is produced at finish (Ruby `Canon::Digest.digest_io`'s fallback) | whole document | identical |
+| `String` | refused (`Error::UnsupportedFormat`) | — | — |
+
+The streaming JSON writer emits canon-rs's canonical JSON form (RFC 8785
+JCS), the form `canonical_form(Format::Json)` / `canonical_digest(Format::Json)`
+produce. Ruby's `Canon::Digest.digest_io(:json)` hashes Ruby's sorted
+pretty formatter instead (`ruby_canonical_digest` — the `ruby` lane), so
+the identity corpus pins JSON streaming rows in the `jcs` lane.
+
+`scripts/cross_runtime_identity.rb` re-derives the `streaming_digests`
+corpus section (`tests/fixtures/conformance.json`) with the released Ruby
+canon gem's `Canon::Digest.digest_io` (the `jcs` lane for JSON through
+`Canon::Json::JCS.canonicalize`), so a green identity run pins Ruby's
+streaming digest to canon-rs's for the XML, YAML and HTML rows.
+`tests/streaming_memory.rs` proves the memory bounds: hashing an 8 MiB and
+a 32 MiB generated XML document peaks at the same ~0.4 MiB above baseline
+(a 2 MiB document's in-memory canonicalization peaks above 2.5 MiB).
+
+#### Wasm face (TypeScript)
+
+The bundle exports the state machines as classes (the chunked feed the
+TypeScript bindings use — `Uint8Array` chunks cross the boundary one at
+a time):
+
+| Export | Shape |
+| --- | --- |
+| `DigestStream` | `new DigestStream(format)`, `update(chunk: Uint8Array): void`, `finish(): string` (lowercase SHA-256 hex) |
+| `CanonicalStream` | `new CanonicalStream(format)` or `CanonicalStream.with_comments(format)`, `update(chunk: Uint8Array): Uint8Array` (canonical bytes the chunk completed), `finish(): Uint8Array` (the remainder) |
+
+YAML is refused in the bundle (`DigestStream` / `CanonicalStream` with
+`"yaml"` throw the same `yaml is not available in the wasm bundle` JS
+error as every YAML surface); `"string"` is refused like `canonical_form`.
+`finish` consumes the stream: calling `update` or `finish` afterwards
+throws a JS error.
+
+#### Binding contract (Python)
+
+canon-py wraps the same state machines: `digest_io(file_like, format)`
+reads `file_like.read(chunk_size)` in a loop (default 64 KiB, the Ruby
+`DEFAULT_CHUNK_SIZE`) through `DigestStream` and returns the lowercase
+SHA-256 hex digest; `canonicalize_io(src_file_like, dst_file_like,
+format)` writes each chunk's completed bytes and the finish remainder to
+`dst` and returns `None`; `digest_file(path, format)` and
+`canonicalize_file(src_path, dst_path, format)` are the file-path
+wrappers. The contract matches Ruby's `Canon::Digest.digest_io` /
+`digest_file` for XML, YAML and HTML; for JSON the streamed bytes are
+canon-rs's JCS form (`canonical_digest(Format::Json)`), as above.
+Bindings should surface `Error::Io` for reader/writer failures and keep
+the typed refusals (relative namespace URI, duplicate key, …) verbatim.
 
 ### Exclusive C14N and subset canonicalization
 
@@ -442,6 +540,18 @@ model:
   (moxml/canon#442) and currently return
   `Error::UnsupportedMergeFormat`. Arrays align by LCS/position; keyed
   array alignment by identity key is a follow-up.
+* Streaming YAML is bounded by one document, not constant: the yeptris
+  chunked event recorder steps document-at-a-time (its pending buffer
+  holds the current document until the closing `---` / `...` marker), so
+  multi-document streams free per document but a single document is held
+  by the engine. XML and JSON are constant-bound and largest-object-bound
+  respectively.
+* Streaming XML carries one ledgered SAX-seam approximation (character
+  references in attribute values arrive expanded, so `&#9;`/`&#10;`
+  normalize to a space); streaming JSON enforces the engine's
+  `MAX_DEPTH = 1000` nesting guard that the in-memory recursive parser
+  does not impose. No other conformance-corpus row diverges
+  (`tests/streaming.rs`).
 
 ### Wasm bundle
 
@@ -472,6 +582,8 @@ The structural merge surface is exposed as
 refused like every YAML surface); it returns JSON text with `merged`,
 `clean`, and `conflicts` (each `path`, `reason`, `base`, `ours`,
 `theirs`, with absent values as `null`).
+The streaming face is exposed as the `DigestStream` and `CanonicalStream`
+classes (`update` / `finish` chunked feed; see "Streaming" above).
 Refusals surface as JS errors carrying the typed error's message; the
 bundle ships without YAML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
@@ -563,4 +675,8 @@ outcomes, and the RFC 6902/7396/5261 patch corpus (`patch_generate`,
 `patch_apply`, `merge_apply`, `merge_generate`). Structural-merge
 semantics, conflict shapes and seeded properties (commutativity of clean
 merges, conflict symmetry, non-overlapping composition, formatting-only
-non-conflicts) live in `tests/merge.rs`.
+non-conflicts) live in `tests/merge.rs`. The streaming lane's corpus
+parity and divergence ledger, chunk-boundary independence and writer
+behaviour contracts live in `tests/streaming.rs`; the bounded-memory
+proof (counting allocator over generated documents) lives in
+`tests/streaming_memory.rs`.

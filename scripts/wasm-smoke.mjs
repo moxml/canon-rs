@@ -25,6 +25,8 @@ import {
   merge_generate,
   xml_excl_c14n,
   xml_c14n_subset,
+  DigestStream,
+  CanonicalStream,
 } from "../pkg/canon_rs.js";
 
 const pkgDir = new URL("../pkg/", import.meta.url);
@@ -253,6 +255,78 @@ for (const [name, c] of Object.entries(html.html_equivalence)) {
     check(`html_equivalence/${name}/${profile}`, equivalent("html", c.a, c.b, profile), expected);
   }
 }
+
+// The streaming face (moxml/canon-rs#18): every streaming_digests row
+// is driven through chunked DigestStream / CanonicalStream instances,
+// split into small feeds so markup and multi-byte sequences straddle
+// chunk boundaries.
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function streamDigest(format, input, chunk) {
+  const bytes = encoder.encode(input);
+  const stream = new DigestStream(format);
+  for (let at = 0; at < bytes.length; at += chunk) {
+    stream.update(bytes.subarray(at, at + chunk));
+  }
+  return stream.finish();
+}
+
+function streamCanonical(format, input, chunk, withComments = false) {
+  const bytes = encoder.encode(input);
+  const stream = withComments
+    ? CanonicalStream.with_comments(format)
+    : new CanonicalStream(format);
+  const parts = [];
+  for (let at = 0; at < bytes.length; at += chunk) {
+    parts.push(stream.update(bytes.subarray(at, at + chunk)));
+  }
+  parts.push(stream.finish());
+  const size = parts.reduce((n, part) => n + part.length, 0);
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return decoder.decode(out);
+}
+
+for (const [name, c] of Object.entries(corpus.streaming_digests ?? {})) {
+  const label = `streaming_digests/${name}`;
+  if (c.format === "yaml") {
+    refusesYaml(`${label} DigestStream`, () => new DigestStream("yaml"));
+    refusesYaml(`${label} CanonicalStream`, () => new CanonicalStream("yaml"));
+    continue;
+  }
+  check(`${label} digest`, streamDigest(c.format, c.input, 7), c.digest);
+  check(
+    `${label} canonical`,
+    streamCanonical(c.format, c.input, 5),
+    canonical_form(c.format, c.input, false),
+  );
+}
+
+checkThrows("DigestStream refuses String", () => new DigestStream("string"));
+checkThrows("CanonicalStream refuses String", () => new CanonicalStream("string"));
+check(
+  "CanonicalStream with_comments",
+  streamCanonical("xml", "<root><!-- c --><a/></root>", 3, true),
+  canonical_form("xml", "<root><!-- c --><a/></root>", true),
+);
+{
+  const stream = new DigestStream("xml");
+  stream.update(encoder.encode("<r/>"));
+  const digest = stream.finish();
+  check("DigestStream digest shape", /^[0-9a-f]{64}$/.test(digest), true);
+  checkThrows("DigestStream update after finish", () => stream.update(encoder.encode(" ")));
+  checkThrows("DigestStream finish twice", () => stream.finish());
+}
+checkThrows("streaming JSON duplicate key", () => {
+  const stream = new DigestStream("json");
+  stream.update(encoder.encode('{"a":1,"a":2}'));
+  stream.finish();
+});
 
 check("canonical_bytes", new TextDecoder().decode(canonical_bytes("xml", "<r/>")), "<r></r>");
 checkThrows("unknown format", () => canonical_form("toml", "a = 1", false));

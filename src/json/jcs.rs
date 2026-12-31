@@ -94,25 +94,30 @@ fn write_number(number: &JsonNumber, out: &mut String) -> Result<()> {
 /// forms for `\b \t \n \f \r`, two-hex lowercase `\u00xx` for the
 /// remaining C0 controls, `\"` and `\\`; every other code point is
 /// emitted verbatim as UTF-8 (DEL U+007F is NOT escaped).
-fn write_string(string: &str, out: &mut String) {
+pub(crate) fn write_string(string: &str, out: &mut String) {
     out.push('"');
     for c in string.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{000c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
+        push_escaped(out, c);
     }
     out.push('"');
+}
+
+/// Appends one character under the RFC 8785 §3.2.2.2 escaping rules.
+pub(crate) fn push_escaped(out: &mut String, c: char) {
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\u{0008}' => out.push_str("\\b"),
+        '\t' => out.push_str("\\t"),
+        '\n' => out.push_str("\\n"),
+        '\u{000c}' => out.push_str("\\f"),
+        '\r' => out.push_str("\\r"),
+        c if (c as u32) < 0x20 => {
+            use std::fmt::Write as _;
+            let _ = write!(out, "\\u{:04x}", c as u32);
+        }
+        c => out.push(c),
+    }
 }
 
 /// RFC 8785 §3.2.3: keys sort by their UTF-16 code units (the
@@ -122,7 +127,7 @@ fn utf16_code_units(string: &str) -> Vec<u16> {
 }
 
 /// ECMA-262 `Number::toString` (the `JSON.stringify` number shape).
-fn es6_number(value: f64) -> Result<String> {
+pub(crate) fn es6_number(value: f64) -> Result<String> {
     if value.is_nan() || value.is_infinite() {
         return Err(Error::JcsNonFiniteNumber);
     }

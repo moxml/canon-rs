@@ -173,7 +173,7 @@ fn resolve_scalar_node(node: &Node<'_>) -> Result<YamlValue> {
     resolve_scalar(raw, node.style(), tag.as_deref())
 }
 
-fn resolve_scalar(raw: String, style: Style, tag: Option<&str>) -> Result<YamlValue> {
+pub(crate) fn resolve_scalar(raw: String, style: Style, tag: Option<&str>) -> Result<YamlValue> {
     if let Some(tag) = tag {
         return resolve_tagged_scalar(raw, tag);
     }

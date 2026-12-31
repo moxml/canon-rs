@@ -20,6 +20,15 @@
 //! [`ruby_canonical_form`] / [`ruby_canonical_digest`] expose exact
 //! `Canon.format` / `Canon.digest` parity for all three formats
 //! (including Ruby's sorted pretty JSON formatter for JSON).
+//!
+//! # Streaming
+//!
+//! [`digest_io`] and [`canonicalize_io`] compute the same canonical
+//! bytes and SHA-256 digest while reading the document in bounded-size
+//! chunks; [`DigestStream`] and [`CanonicalStream`] are the chunk-fed
+//! state machines they (and the wasm face) are built on. See the
+//! [`stream`] module documentation for the lane semantics and the
+//! ledgered engine-level divergences.
 
 mod compare;
 mod error;
@@ -28,6 +37,7 @@ mod html;
 mod json;
 pub mod merge;
 pub mod patch;
+pub mod stream;
 mod util;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
 mod wasmface;
@@ -49,6 +59,7 @@ pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
 pub use merge::{merge, Conflict, ConflictReason, MergeResult};
 pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
+pub use stream::{canonicalize_io, canonicalize_io_with, digest_io, CanonicalStream, DigestStream};
 #[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;
 
