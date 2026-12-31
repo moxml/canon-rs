@@ -1,0 +1,149 @@
+# JCS conformance vector provenance
+
+`vectors.json` is the JCS (JSON Canonicalization Scheme) conformance and
+refusal vector set shared byte-for-byte between moxml/canon
+(`spec/fixtures/jcs_vectors/vectors.json`) and moxml/canon-rs
+(`tests/fixtures/jcs_vectors/vectors.json`). Both repositories' test suites
+drive this same file, so every runtime asserts the same expected bytes and
+refusal kinds.
+
+## Upstream specifications
+
+### RFC 8785 — JSON Canonicalization Scheme (JCS), June 2020
+
+- Source: https://www.rfc-editor.org/rfc/rfc8785.txt
+- Sections used:
+  - §3.2.2–§3.2.4: worked example (input, canonical output, UTF-8 bytes) —
+    case `worked-example`
+  - §3.2.3: property sorting test data and expected order — case
+    `property-sorting`
+  - Appendix B, Table 1: 26 IEEE 754 / JSON number serialization samples —
+    cases `annex-*` (the NaN and Infinity rows are refusal vectors)
+  - Appendix C: wire-format address example — case `appendix-4-address`
+  - Appendix E: string subtype example — case `annex-c-string-subtypes`
+  - §3.2.2.2 Note: lone surrogate refusal; §3.2.2.3 Note: NaN/Infinity
+    refusal; §3.1: I-JSON input constraints
+
+### OSTERA TS 1000 v1.0 — JSON Canonicalization Scheme (JCS), published 2026-12-30
+
+- Landing page: https://pub.ostera.org/jcs/
+- Version page: https://pub.ostera.org/jcs/v1.0/
+- Authoritative PDF:
+  https://pub.ostera.org/jcs/v1.0/OSTERA-TS-1000-2026-JCS-v1.0-en.pdf
+- PDF SHA-512 (verified against the published `SHA512SUMS`):
+  `ff1fca38a8ee7e61dbc625e9982ceb13b157671844a71d743125391c558041998ce77933df01037c1421bc39448a098e9cc141bbae689635378b866a16adcfb1`
+- Published metadata: OSTERA TS 1000, version 1.0, Technical Specification,
+  working group JSON Signature Scheme (JSS); authors Anders Rundgren, Bret
+  Jordan, Samuel Erdtman; published 2026-12-30; obsoletes RFC 8785. (The
+  issue text cites 24 November 2026; the OSTERA registry metadata, version
+  page and PDF cover record the publication date as 2026-12-30.)
+- Sections used:
+  - §6.2.2–§6.2.4 (Codes 6.1, 6.3, 6.7): worked example — case
+    `worked-example`
+  - §6.2.3 (Codes 6.5, 6.6): property sorting test data — case
+    `property-sorting`
+  - Annex A, Table I: 26 number serialization samples, identical to
+    RFC 8785 Appendix B Table 1 — cases `annex-*`
+  - Annex C (Codes C.1, C.2.3): string subtypes — case
+    `annex-c-string-subtypes`
+  - Appendix 4 (Code App4.1): wire-format address — case
+    `appendix-4-address`
+  - §6.1 (I-JSON MUST), §6.2 (duplicate property names MUST error),
+    §6.2.2.2 (lone surrogates MUST error), §6.2.2.3 (NaN/Infinity MUST
+    error), §6.2.4 (UTF-8 output), §8.1 (negative zero serializes as `0`
+    and is an Application-level input check only)
+- Changes from RFC 8785 carried by v1.0 include errata ID 6292, the I-JSON
+  input MUST (§6.1), the explicit duplicate-property-name error requirement
+  (§6.2), and normative negative-zero text (§8.1). The canonicalization
+  algorithm itself is unchanged, so every RFC 8785 vector applies to both
+  documents.
+
+## Rule-derived cases (clearly labelled in `source`)
+
+Cases whose expected value is derived from the JCS rules rather than copied
+from a table:
+
+- ECMA-262 `Number::toString` thresholds (`1e-6` / `1e-7`, `1e20` / `1e21`),
+  `-0` → `0`, integral doubles, the `2^53` exact-integer boundary, and
+  powers of two including exact 16/17-digit ties and the binade-boundary
+  rounding interval.
+- UTF-16 code-unit key ordering pairs (astral surrogate pairs vs BMP code
+  units, prefix ordering, mixed boundaries).
+- The full `JSON.stringify` escape set from RFC 8785 §3.2.2.2 / OSTERA
+  §6.2.2.2.
+- Non-I-JSON refusal cases from RFC 7493 / RFC 8785 §3.1 / OSTERA §6.1.
+
+Expected values were computed by the JCS rules and independently
+cross-verified against V8 (Node.js v24.24.0: `JSON.stringify` for numbers
+and strings, default `Array#sort` for UTF-16 code-unit ordering) and against
+both the Ruby `Canon::Json::JCS` and Rust `canon_rs::jcs_canonicalize`
+implementations. No expected output is invented or derived only from the
+implementation under test.
+
+## Refusal rules
+
+| `error_kind` | Input | Rule |
+| --- | --- | --- |
+| `duplicate_key` | JSON text | Duplicate object property names (compared after unescaping) MUST terminate with an error — OSTERA TS 1000 §6.2, RFC 7493 §2.2. |
+| `lone_surrogate` | JSON text | Unpaired surrogate escapes in strings or property names MUST terminate with an error — RFC 8785 §3.2.2.2 Note, OSTERA TS 1000 §6.2.2.2. |
+| `non_finite` | JSON text (`1e400`) or IEEE 754 bits (`refuse_number`) | NaN and ±Infinity MUST terminate with an error — RFC 8785 §3.2.2.3 Note, OSTERA TS 1000 §6.2.2.3. |
+| `integer_out_of_range` | JSON text | Exact JSON integers outside ±2^53 are refused under canon's I-JSON exact-integer policy (RFC 7493 §2.2; RFC 8785 §3.1). The IEEE 754 double value 2^68 is a different input and canonicalizes via `annex-two-pow-68` (`4430000000000000`). |
+| `invalid_utf8` | raw bytes (`input_hex`) | Invalid UTF-8 MUST be refused — RFC 7493 / OSTERA TS 1000 §6.1, §6.2.4. The Rust core takes `&str` (valid UTF-8 by construction), so the refusal is the UTF-8 validity check at its API boundary; byte-oriented APIs (Ruby `String`, canon-py `bytes`) refuse inside JCS. |
+
+`-0` is **not** refused by the Canonicalizer: OSTERA TS 1000 §8.1 keeps the
+ECMA-262 serialization (`-0` → `0`) and makes negative-zero input rejection
+a JCS Application `SHOULD` for signature verification, not a Canonicalizer
+rule. Cases `negative-zero-*` and `annex-minus-zero` pin the normalization.
+
+## Strict integer-text re-parse nuance
+
+OSTERA Annex A serializes doubles such as `4430000000000000` (2^68) to
+integer-shaped decimal text (`295147905179352830000`). Under canon's
+strict I-JSON exact-integer rule (integer literals outside ±2^53 are
+refused; see `integer_out_of_range`), re-canonicalizing that *text* is
+refused, so `JCS(JCS(x)) == JCS(x)` holds only when the output is not an
+integer-shaped literal beyond ±2^53. The affected vector outputs are
+`annex-two-pow-68`, `annex-999999999999999700000`,
+`annex-999999999999999900000`, `exponent-threshold-1e20-fixed`, and
+`number-ecmascript-array`. ECMAScript `JSON.parse` would read those texts
+as IEEE 754 doubles and round-trip them; canon Ruby and canon-rs both
+refuse the integer text by policy, keeping the runtimes byte-identical.
+The IEEE 754 bit-pattern vectors are the canonical input shape for these
+values.
+
+## Fixture schema
+
+- `schema`: `canon-jcs-vectors/1`
+- `cases`: array of objects, each with `id`, `spec`, `source`, `kind`, a
+  payload, and optional `note`:
+  - `canonicalize`: `input` (JSON text) → `expected` canonical JSON text;
+    optional `expected_hex` (lowercase UTF-8 bytes from the citing spec).
+  - `canonicalize_number`: `bits` (16 hex digits, big-endian IEEE 754
+    double bit pattern) → `expected` ECMA-262 number serialization.
+  - `refuse_json`: `input` (JSON text) → refusal, `error_kind`.
+  - `refuse_number`: `bits` → refusal, `error_kind` (`non_finite`).
+  - `refuse_bytes`: `input_hex` (raw bytes) → refusal, `error_kind`
+    (`invalid_utf8`).
+
+## Validation history
+
+- `43143ff3c1cb0959` (OSTERA Annex A / RFC Appendix B "Round to even"):
+  caught canon-rs's shortest-digit formatter breaking the 17-digit tie
+  upward (`1424953923781206.3`); fixed in `src/util.rs` to follow the
+  ECMA-262 nearest/ties-to-even rule (`1424953923781206.2`), matching V8,
+  Ruby, and the published table. `number-tie-16`,
+  `number-tie-17-power-of-two` and `number-binade-boundary-power-of-two`
+  pin the neighboring 16/17-digit tie and binade-boundary behavior.
+- Lone-surrogate and invalid-UTF-8-key inputs now raise the documented
+  `Canon::Json::JCS::Error` in Ruby (previously engine parser/encoding
+  exceptions leaked); Rust reports `Error::JsonParse` and a typed UTF-8
+  boundary.
+
+## Not vendored
+
+- The 100-million-value ES6 test file `es6testfile100m.txt.gz` referenced by
+  RFC 8785 Appendix B / OSTERA Annex A is not vendored; the 26-row Annex A
+  table plus the boundary/tie vectors cover the serializer.
+- The cyberphone/json-canonicalization `testdata` corpus (six documents) is
+  already vendored separately in canon at
+  `spec/fixtures/corpora/json-csc/` (moxml/canon#434).

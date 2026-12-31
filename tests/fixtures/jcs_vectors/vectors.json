@@ -1,0 +1,746 @@
+{
+  "schema": "canon-jcs-vectors/1",
+  "description": "JCS conformance vectors shared by moxml/canon (Ruby) and moxml/canon-rs: RFC 8785 and OSTERA TS 1000 v1.0 vectors, ECMA-262 number-serialization boundary cases, UTF-16 key-ordering cases and non-I-JSON refusal cases.",
+  "provenance": {
+    "rfc8785": {
+      "title": "JSON Canonicalization Scheme (JCS)",
+      "publisher": "RFC Editor",
+      "published": "2020-06",
+      "url": "https://www.rfc-editor.org/rfc/rfc8785.txt"
+    },
+    "oster_ts_1000": {
+      "title": "JSON Canonicalization Scheme (JCS)",
+      "document": "OSTERA TS 1000, version 1.0",
+      "publisher": "OSTERA (The Open Standards and Technology Engineering and Research Association)",
+      "working_group": "JSON Signature Scheme (JSS)",
+      "published": "2026-12-30",
+      "obsoletes": "RFC 8785",
+      "url": "https://pub.ostera.org/jcs/v1.0/",
+      "pdf": "https://pub.ostera.org/jcs/v1.0/OSTERA-TS-1000-2026-JCS-v1.0-en.pdf",
+      "pdf_sha512": "ff1fca38a8ee7e61dbc625e9982ceb13b157671844a71d743125391c558041998ce77933df01037c1421bc39448a098e9cc141bbae689635378b866a16adcfb1"
+    },
+    "rule_derived": "Cases whose expected value is derived from the JCS rules (ECMA-262 Number::toString, UTF-16 code-unit key sorting, RFC 8785 §3.2.2.2 escaping, RFC 7493 I-JSON constraints) and cross-verified against V8 (Node.js JSON.stringify + Array#sort) and both the Ruby and Rust canon implementations."
+  },
+  "kinds": {
+    "canonicalize": "input is JSON text; expected is the canonical JSON text",
+    "canonicalize_number": "bits is a big-endian IEEE 754 double bit pattern; expected is its ECMA-262 Number::toString JCS serialization",
+    "refuse_json": "input is JSON text that JCS must refuse; error_kind names the refusal",
+    "refuse_number": "bits is an IEEE 754 double bit pattern that JCS must refuse (NaN or Infinity)",
+    "refuse_bytes": "input_hex is a raw byte sequence that JCS must refuse (invalid UTF-8)"
+  },
+  "error_kinds": {
+    "duplicate_key": "duplicate object property name (RFC 7493 / OSTERA TS 1000 §6.2)",
+    "lone_surrogate": "unpaired surrogate in a string or property name (RFC 8785 §3.2.2.2 Note)",
+    "non_finite": "NaN or Infinity (RFC 8785 §3.2.2.3 Note; OSTERA TS 1000 §6.2.2.3)",
+    "integer_out_of_range": "JSON integer outside the exact IEEE 754 double range ±2^53 (RFC 7493; canon I-JSON policy)",
+    "invalid_utf8": "input bytes are not valid UTF-8 (RFC 7493 / OSTERA TS 1000 §6.1, §6.2.4)"
+  },
+  "cases": [
+    {
+      "id": "worked-example",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2–3.2.4; OSTERA TS 1000 v1.0 §6.2.2–6.2.4 (Codes 6.1, 6.3, 6.7)",
+      "kind": "canonicalize",
+      "input": "{\n  \"numbers\": [333333333.33333329, 1E30, 4.50,\n              2e-3, 0.000000000000000000000000001],\n  \"string\": \"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\n  \"literals\": [null, true, false]\n}\n",
+      "expected": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+      "expected_hex": "7b226c69746572616c73223a5b6e756c6c2c747275652c66616c73655d2c226e756d62657273223a5b3333333333333333332e333333333333332c31652b33302c342e352c302e3030322c31652d32375d2c22737472696e67223a22e282ac245c75303030665c6e4127425c225c5c5c5c5c222f227d",
+      "note": "The canonical output bytes and the expected hexadecimal bytes are identical in both publications."
+    },
+    {
+      "id": "property-sorting",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.3; OSTERA TS 1000 v1.0 §6.2.3 (Codes 6.5, 6.6)",
+      "kind": "canonicalize",
+      "input": "{\n  \"\\u20ac\": \"Euro Sign\",\n  \"\\r\": \"Carriage Return\",\n  \"\\ufb33\": \"Hebrew Letter Dalet With Dagesh\",\n  \"1\": \"One\",\n  \"\\ud83d\\ude00\": \"Emoji: Grinning Face\",\n  \"\\u0080\": \"Control\",\n  \"\\u00f6\": \"Latin Small Letter O With Diaeresis\"\n}",
+      "expected": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "note": "UTF-16 code-unit order: U+000D < U+0031 < U+0080 < U+00F6 < U+20AC < U+D83D DE00 < U+FB33."
+    },
+    {
+      "id": "annex-zero",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Zero)",
+      "kind": "canonicalize_number",
+      "bits": "0000000000000000",
+      "expected": "0",
+      "note": "Table comment: Zero"
+    },
+    {
+      "id": "annex-minus-zero",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Minus zero)",
+      "kind": "canonicalize_number",
+      "bits": "8000000000000000",
+      "expected": "0",
+      "note": "Table comment: Minus zero"
+    },
+    {
+      "id": "annex-min-pos",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Min pos number)",
+      "kind": "canonicalize_number",
+      "bits": "0000000000000001",
+      "expected": "5e-324",
+      "note": "Table comment: Min pos number"
+    },
+    {
+      "id": "annex-min-neg",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Min neg number)",
+      "kind": "canonicalize_number",
+      "bits": "8000000000000001",
+      "expected": "-5e-324",
+      "note": "Table comment: Min neg number"
+    },
+    {
+      "id": "annex-max-pos",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Max pos number)",
+      "kind": "canonicalize_number",
+      "bits": "7fefffffffffffff",
+      "expected": "1.7976931348623157e+308",
+      "note": "Table comment: Max pos number"
+    },
+    {
+      "id": "annex-max-neg",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Max neg number)",
+      "kind": "canonicalize_number",
+      "bits": "ffefffffffffffff",
+      "expected": "-1.7976931348623157e+308",
+      "note": "Table comment: Max neg number"
+    },
+    {
+      "id": "annex-max-pos-int",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Max pos int)",
+      "kind": "canonicalize_number",
+      "bits": "4340000000000000",
+      "expected": "9007199254740992",
+      "note": "Table comment: Max pos int"
+    },
+    {
+      "id": "annex-max-neg-int",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Max neg int)",
+      "kind": "canonicalize_number",
+      "bits": "c340000000000000",
+      "expected": "-9007199254740992",
+      "note": "Table comment: Max neg int"
+    },
+    {
+      "id": "annex-two-pow-68",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (~2**68)",
+      "kind": "canonicalize_number",
+      "bits": "4430000000000000",
+      "expected": "295147905179352830000",
+      "note": "Table comment: ~2**68"
+    },
+    {
+      "id": "annex-nan",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (NaN)",
+      "kind": "refuse_number",
+      "bits": "7fffffffffffffff",
+      "error_kind": "non_finite",
+      "note": "The table lists NaN / Infinity with no JSON representation; §6.2.2.3 (RFC §3.2.2.3) requires refusal."
+    },
+    {
+      "id": "annex-infinity",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Infinity)",
+      "kind": "refuse_number",
+      "bits": "7ff0000000000000",
+      "error_kind": "non_finite",
+      "note": "The table lists NaN / Infinity with no JSON representation; §6.2.2.3 (RFC §3.2.2.3) requires refusal."
+    },
+    {
+      "id": "annex-1e23-lower",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "44b52d02c7e14af5",
+      "expected": "9.999999999999997e+22"
+    },
+    {
+      "id": "annex-1e23",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "44b52d02c7e14af6",
+      "expected": "1e+23"
+    },
+    {
+      "id": "annex-1e23-upper",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "44b52d02c7e14af7",
+      "expected": "1.0000000000000001e+23"
+    },
+    {
+      "id": "annex-999999999999999700000",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "444b1ae4d6e2ef4e",
+      "expected": "999999999999999700000"
+    },
+    {
+      "id": "annex-999999999999999900000",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "444b1ae4d6e2ef4f",
+      "expected": "999999999999999900000"
+    },
+    {
+      "id": "annex-1e21",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "444b1ae4d6e2ef50",
+      "expected": "1e+21"
+    },
+    {
+      "id": "annex-1e-6-lower",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "3eb0c6f7a0b5ed8c",
+      "expected": "9.999999999999997e-7"
+    },
+    {
+      "id": "annex-1e-6",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "3eb0c6f7a0b5ed8d",
+      "expected": "0.000001"
+    },
+    {
+      "id": "annex-333333333-2",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "41b3de4355555553",
+      "expected": "333333333.3333332"
+    },
+    {
+      "id": "annex-333333333-25",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "41b3de4355555554",
+      "expected": "333333333.33333325"
+    },
+    {
+      "id": "annex-333333333-3",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "41b3de4355555555",
+      "expected": "333333333.3333333"
+    },
+    {
+      "id": "annex-333333333-4",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "41b3de4355555556",
+      "expected": "333333333.3333334"
+    },
+    {
+      "id": "annex-333333333-43",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "41b3de4355555557",
+      "expected": "333333333.33333343"
+    },
+    {
+      "id": "annex-neg-3333333e-9",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I",
+      "kind": "canonicalize_number",
+      "bits": "becbf647612f3696",
+      "expected": "-0.0000033333333333333333"
+    },
+    {
+      "id": "annex-round-to-even",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix B Table 1; OSTERA TS 1000 v1.0 Annex A Table I (Round to even)",
+      "kind": "canonicalize_number",
+      "bits": "43143ff3c1cb0959",
+      "expected": "1424953923781206.2",
+      "note": "Table comment: Round to even"
+    },
+    {
+      "id": "annex-c-string-subtypes",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix E; OSTERA TS 1000 v1.0 Annex C (Codes C.1, C.2.3)",
+      "kind": "canonicalize",
+      "input": "{\n  \"time\": \"2019-01-28T07:45:10Z\",\n  \"big\": \"055\",\n  \"val\": 3.5\n}",
+      "expected": "{\"big\":\"055\",\"time\":\"2019-01-28T07:45:10Z\",\"val\":3.5}",
+      "note": "String subtype values (\"055\", timestamp) are preserved verbatim."
+    },
+    {
+      "id": "appendix-4-address",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 Appendix C; OSTERA TS 1000 v1.0 Appendix 4 (Code App4.1; order stated in prose)",
+      "kind": "canonicalize",
+      "input": "{\n  \"name\": \"John Doe\",\n  \"address\": \"2000 Sunset Boulevard\",\n  \"city\": \"Los Angeles\",\n  \"zip\": \"90001\",\n  \"state\": \"CA\"\n}",
+      "expected": "{\"address\":\"2000 Sunset Boulevard\",\"city\":\"Los Angeles\",\"name\":\"John Doe\",\"state\":\"CA\",\"zip\":\"90001\"}"
+    },
+    {
+      "id": "key-order-empty-prefix",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "Rule-derived from RFC 8785 §3.2.3; OSTERA TS 1000 v1.0 §6.2.3 (\"\", \"a\", \"aa\", \"ab\" ascending example)",
+      "kind": "canonicalize",
+      "input": "{\"ab\":4,\"a\":2,\"aa\":3,\"\":1}",
+      "expected": "{\"\":1,\"a\":2,\"aa\":3,\"ab\":4}",
+      "note": "The shorter string precedes the longer when one is a prefix of the other."
+    },
+    {
+      "id": "utf16-astral-before-fffd",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "Rule-derived from RFC 8785 §3.2.3; OSTERA TS 1000 v1.0 §6.2.3 (UTF-16 code-unit sorting)",
+      "kind": "canonicalize",
+      "input": "{\"�\":2,\"𐀀\":1}",
+      "expected": "{\"𐀀\":1,\"�\":2}",
+      "note": "U+10000 is the surrogate pair D800 DC00; its first code unit D800 sorts before the BMP unit FFFD."
+    },
+    {
+      "id": "utf16-astral-before-e000",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "Rule-derived from RFC 8785 §3.2.3; OSTERA TS 1000 v1.0 §6.2.3 (UTF-16 code-unit sorting)",
+      "kind": "canonicalize",
+      "input": "{\"\":1,\"𐀀\":2}",
+      "expected": "{\"𐀀\":2,\"\":1}",
+      "note": "Code-point order would put U+E000 before U+10000; UTF-16 code-unit order puts D800 before E000."
+    },
+    {
+      "id": "utf16-shorter-prefix-first",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "Rule-derived from RFC 8785 §3.2.3; OSTERA TS 1000 v1.0 §6.2.3 (prefix ordering)",
+      "kind": "canonicalize",
+      "input": "{\"𐀀a\":1,\"𐀀\":2,\"𐀀𐀀\":3}",
+      "expected": "{\"𐀀\":2,\"𐀀a\":1,\"𐀀𐀀\":3}",
+      "note": "Equal surrogate prefix D800 DC00; the shorter key precedes, then 0x0061 < 0xD800."
+    },
+    {
+      "id": "utf16-mixed-boundaries",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "Rule-derived from RFC 8785 §3.2.3; OSTERA TS 1000 v1.0 §6.2.3 (UTF-16 code-unit sorting)",
+      "kind": "canonicalize",
+      "input": "{\"􏿿\":6,\"�\":5,\"😀\":5,\"\":4,\"퟿\":1,\"𐀀\":2}",
+      "expected": "{\"퟿\":1,\"𐀀\":2,\"😀\":5,\"􏿿\":6,\"\":4,\"�\":5}",
+      "note": "UTF-16 first units: D7FF < D800 (U+10000) < D83D (U+1F600) < DBFF (U+10FFFF) < E000 < FFFD."
+    },
+    {
+      "id": "escaping-json-stringify-set",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "Rule-derived from RFC 8785 §3.2.2.2; OSTERA TS 1000 v1.0 §6.2.2.2",
+      "kind": "canonicalize",
+      "input": "{\"k\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\u0008\\u0009\\u000A\\u000B\\u000C\\u000D\\u000E\\u000F\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\"\\\\\\/\\u007f\\u0080\\u20ac\"}",
+      "expected": "{\"k\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\"\\\\/€\"}",
+      "note": "Short forms for \\b \\t \\n \\f \\r; lowercase \\u00xx for other C0 controls; DEL, U+0080 and € verbatim; \\/ unescaped."
+    },
+    {
+      "id": "accept-surrogate-pair",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.2 Note; OSTERA TS 1000 v1.0 §6.2.2.2 (well-formed surrogate pair)",
+      "kind": "canonicalize",
+      "input": "[\"\\ud83d\\ude00\"]",
+      "expected": "[\"😀\"]",
+      "note": "A high+low surrogate escape pair is valid Unicode and serializes as the astral character."
+    },
+    {
+      "id": "negative-zero-int",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from OSTERA TS 1000 v1.0 §6.2.2.3 / §8.1; RFC 8785 §3.2.2.3; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[-0]",
+      "expected": "[0]",
+      "note": "Negative zero serializes as 0."
+    },
+    {
+      "id": "negative-zero-float",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from OSTERA TS 1000 v1.0 §6.2.2.3 / §8.1; RFC 8785 §3.2.2.3; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[-0.0]",
+      "expected": "[0]",
+      "note": "Negative zero serializes as 0."
+    },
+    {
+      "id": "negative-zero-exponent",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from OSTERA TS 1000 v1.0 §6.2.2.3 / §8.1; RFC 8785 §3.2.2.3; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[-0e5]",
+      "expected": "[0]",
+      "note": "Negative zero serializes as 0."
+    },
+    {
+      "id": "negative-zero-fraction",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from OSTERA TS 1000 v1.0 §6.2.2.3 / §8.1; RFC 8785 §3.2.2.3; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[-0.000]",
+      "expected": "[0]",
+      "note": "Negative zero serializes as 0."
+    },
+    {
+      "id": "exponent-threshold-1e-6-fixed",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString fixed/exponential boundary 1e-6; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1e-6]",
+      "expected": "[0.000001]",
+      "note": "1e-6 is the largest magnitude with magnitude < 1e-6? Boundary: fixed when n-k >= -6 (inclusive)."
+    },
+    {
+      "id": "exponent-threshold-1e-7-exp",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString fixed/exponential boundary 1e-7; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1e-7]",
+      "expected": "[1e-7]",
+      "note": "Below 1e-6 the exponential form is used."
+    },
+    {
+      "id": "exponent-threshold-1e20-fixed",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString fixed/exponential boundary 1e20; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1e20]",
+      "expected": "[100000000000000000000]",
+      "note": "Up to 1e20 the fixed form is used."
+    },
+    {
+      "id": "exponent-threshold-1e21-exp",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString fixed/exponential boundary 1e21; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1e21]",
+      "expected": "[1e+21]",
+      "note": "1e21 is the first magnitude in exponential form (n = 21)."
+    },
+    {
+      "id": "exponent-threshold-1e-plus-21-exp",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString fixed/exponential boundary 1e21; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1e+21]",
+      "expected": "[1e+21]",
+      "note": "Exponent with an explicit plus sign serializes identically."
+    },
+    {
+      "id": "number-integral-float",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString integral double; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1.0]",
+      "expected": "[1]",
+      "note": "A double with an integral value serializes without a decimal point."
+    },
+    {
+      "id": "number-decimal",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[1.1]",
+      "expected": "[1.1]",
+      "note": "Shortest round-trip digits."
+    },
+    {
+      "id": "number-ecmascript-array",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[0,-0,1.0,1.1,1e-6,1e-7,1e20,1e21,1e+21]",
+      "expected": "[0,0,1,1.1,0.000001,1e-7,100000000000000000000,1e+21,1e+21]",
+      "note": "Combined threshold array."
+    },
+    {
+      "id": "max-int-at-limit",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from RFC 7493 §2.2 / RFC 8785 §3.1 I-JSON 2^53 boundary; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[9007199254740992]",
+      "expected": "[9007199254740992]",
+      "note": "2^53 is the largest exact I-JSON integer and is accepted."
+    },
+    {
+      "id": "min-int-at-limit",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from RFC 7493 §2.2 / RFC 8785 §3.1 I-JSON 2^53 boundary; ECMA-262 Number::toString serialization",
+      "kind": "canonicalize",
+      "input": "[-9007199254740992]",
+      "expected": "[-9007199254740992]",
+      "note": "-2^53 is the most negative exact I-JSON integer and is accepted."
+    },
+    {
+      "id": "power-of-two-one",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; verified against V8 (Node.js JSON.stringify)",
+      "kind": "canonicalize_number",
+      "bits": "3ff0000000000000",
+      "expected": "1",
+      "note": "2^0"
+    },
+    {
+      "id": "power-of-two-two",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; verified against V8 (Node.js JSON.stringify)",
+      "kind": "canonicalize_number",
+      "bits": "4000000000000000",
+      "expected": "2",
+      "note": "2^1"
+    },
+    {
+      "id": "power-of-two-half",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; verified against V8 (Node.js JSON.stringify)",
+      "kind": "canonicalize_number",
+      "bits": "3fe0000000000000",
+      "expected": "0.5",
+      "note": "2^-1"
+    },
+    {
+      "id": "number-tie-17-power-of-two",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; verified against V8 (Node.js JSON.stringify); exact 17-digit tie (2^-25)",
+      "kind": "canonicalize_number",
+      "bits": "3e60000000000000",
+      "expected": "2.9802322387695312e-8",
+      "note": "2^-25 is exactly 2.98023223876953125e-8; the 17-digit tie resolves to the even final digit."
+    },
+    {
+      "id": "number-binade-boundary-power-of-two",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; verified against V8 (Node.js JSON.stringify); binade-boundary rounding interval (2^-44)",
+      "kind": "canonicalize_number",
+      "bits": "3d30000000000000",
+      "expected": "5.684341886080802e-14",
+      "note": "2^-44: the mathematically nearer 16-digit decimal ...801 lies outside the asymmetric rounding interval below a power of two; ...802 round-trips."
+    },
+    {
+      "id": "number-tie-16",
+      "spec": "ECMA-262 (rule-derived)",
+      "source": "Rule-derived from ECMA-262 Number::toString; verified against V8 (Node.js JSON.stringify); exact 16-digit tie",
+      "kind": "canonicalize_number",
+      "bits": "43072cc9a5e79cea",
+      "expected": "815396130976669.2",
+      "note": "16 significant digits ending in an exact tie: the even final digit (2) is chosen."
+    },
+    {
+      "id": "refuse-duplicate-key",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1; RFC 7493 §2.2; OSTERA TS 1000 v1.0 §6.2",
+      "kind": "refuse_json",
+      "input": "{\"a\":1,\"a\":2}",
+      "error_kind": "duplicate_key",
+      "note": "Duplicate object property names are forbidden by I-JSON; §6.2 requires the Canonicalizer to terminate with an error."
+    },
+    {
+      "id": "refuse-duplicate-key-escaped",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1; RFC 7493 §2.2; OSTERA TS 1000 v1.0 §6.2",
+      "kind": "refuse_json",
+      "input": "{\"a\":1,\"\\u0061\":2}",
+      "error_kind": "duplicate_key",
+      "note": "Keys are compared after unescaping: \"a\" and \"\\u0061\" are the same property name."
+    },
+    {
+      "id": "refuse-duplicate-key-raw-vs-escape",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1; RFC 7493 §2.2; OSTERA TS 1000 v1.0 §6.2",
+      "kind": "refuse_json",
+      "input": "{\"é\":1,\"\\u00e9\":2}",
+      "error_kind": "duplicate_key",
+      "note": "A raw UTF-8 key and its escape spelling are the same property name."
+    },
+    {
+      "id": "refuse-duplicate-key-nested",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1; RFC 7493 §2.2; OSTERA TS 1000 v1.0 §6.2",
+      "kind": "refuse_json",
+      "input": "{\"outer\":{\"b\":1,\"b\":2}}",
+      "error_kind": "duplicate_key",
+      "note": "Duplicate keys are refused in every object scope."
+    },
+    {
+      "id": "refuse-duplicate-key-in-array",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1; RFC 7493 §2.2; OSTERA TS 1000 v1.0 §6.2",
+      "kind": "refuse_json",
+      "input": "[{\"x\":1,\"x\":2}]",
+      "error_kind": "duplicate_key",
+      "note": "Objects nested in arrays are checked too."
+    },
+    {
+      "id": "refuse-lone-high-surrogate",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.2 Note; OSTERA TS 1000 v1.0 §6.2.2.2",
+      "kind": "refuse_json",
+      "input": "[\"\\ud800\"]",
+      "error_kind": "lone_surrogate",
+      "note": "Unpaired high surrogate U+D800."
+    },
+    {
+      "id": "refuse-lone-low-surrogate",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.2 Note; OSTERA TS 1000 v1.0 §6.2.2.2",
+      "kind": "refuse_json",
+      "input": "[\"\\udc00\"]",
+      "error_kind": "lone_surrogate",
+      "note": "Unpaired low surrogate U+DC00."
+    },
+    {
+      "id": "refuse-high-then-non-low",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.2 Note; OSTERA TS 1000 v1.0 §6.2.2.2",
+      "kind": "refuse_json",
+      "input": "[\"\\ud800\\u0041\"]",
+      "error_kind": "lone_surrogate",
+      "note": "High surrogate not followed by a low surrogate."
+    },
+    {
+      "id": "refuse-two-high-surrogates",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.2 Note; OSTERA TS 1000 v1.0 §6.2.2.2",
+      "kind": "refuse_json",
+      "input": "[\"\\ud83d\\ud83d\"]",
+      "error_kind": "lone_surrogate",
+      "note": "Two high surrogates do not form a pair."
+    },
+    {
+      "id": "refuse-lone-surrogate-key",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.2 Note; OSTERA TS 1000 v1.0 §6.2.2.2",
+      "kind": "refuse_json",
+      "input": "{\"\\ud800\":1}",
+      "error_kind": "lone_surrogate",
+      "note": "Property names are Unicode strings too."
+    },
+    {
+      "id": "refuse-nonfinite-overflow",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.3 Note; OSTERA TS 1000 v1.0 §6.2.2.3",
+      "kind": "refuse_json",
+      "input": "[1e400]",
+      "error_kind": "non_finite",
+      "note": "A number literal that overflows the IEEE 754 double range evaluates to Infinity and must be refused."
+    },
+    {
+      "id": "refuse-nonfinite-negative-overflow",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.3 Note; OSTERA TS 1000 v1.0 §6.2.2.3",
+      "kind": "refuse_json",
+      "input": "[-1e400]",
+      "error_kind": "non_finite",
+      "note": "Negative overflow evaluates to -Infinity and must be refused."
+    },
+    {
+      "id": "refuse-integer-beyond-double",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 7493 §2.2; RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON number range)",
+      "kind": "refuse_json",
+      "input": "[9007199254740993]",
+      "error_kind": "integer_out_of_range",
+      "note": "2^53 + 1 is not exactly representable as an IEEE 754 double; canon refuses exact integers outside ±2^53."
+    },
+    {
+      "id": "refuse-negative-integer-beyond-double",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 7493 §2.2; RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON number range)",
+      "kind": "refuse_json",
+      "input": "[-9007199254740993]",
+      "error_kind": "integer_out_of_range",
+      "note": "-(2^53 + 1) is outside the exact I-JSON integer range."
+    },
+    {
+      "id": "refuse-integer-two-pow-68-text",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 7493 §2.2; RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON number range)",
+      "kind": "refuse_json",
+      "input": "[295147905179352830000]",
+      "error_kind": "integer_out_of_range",
+      "note": "As JSON integer text the value exceeds ±2^53 and is refused; as an IEEE 754 double value the same bit pattern canonicalizes via annex-two-pow-68 (4430000000000000)."
+    },
+    {
+      "id": "refuse-nonfinite-quiet-nan",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.3 Note; OSTERA TS 1000 v1.0 §6.2.2.3",
+      "kind": "refuse_number",
+      "bits": "7ff8000000000000",
+      "error_kind": "non_finite",
+      "note": "Canonical quiet NaN."
+    },
+    {
+      "id": "refuse-nonfinite-negative-infinity",
+      "spec": "RFC 8785 + OSTERA TS 1000 v1.0",
+      "source": "RFC 8785 §3.2.2.3 Note; OSTERA TS 1000 v1.0 §6.2.2.3",
+      "kind": "refuse_number",
+      "bits": "fff0000000000000",
+      "error_kind": "non_finite",
+      "note": "-Infinity."
+    },
+    {
+      "id": "refuse-invalid-utf8-ff",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON valid Unicode); §6.2.4 (UTF-8 output)",
+      "kind": "refuse_bytes",
+      "input_hex": "5b22ff225d",
+      "error_kind": "invalid_utf8",
+      "note": "0xFF in a string: not valid UTF-8"
+    },
+    {
+      "id": "refuse-invalid-utf8-overlong",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON valid Unicode); §6.2.4 (UTF-8 output)",
+      "kind": "refuse_bytes",
+      "input_hex": "5b22c0af225d",
+      "error_kind": "invalid_utf8",
+      "note": "overlong C0 AF for '/': overlong UTF-8 sequence"
+    },
+    {
+      "id": "refuse-invalid-utf8-truncated",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON valid Unicode); §6.2.4 (UTF-8 output)",
+      "kind": "refuse_bytes",
+      "input_hex": "5b22e282225d",
+      "error_kind": "invalid_utf8",
+      "note": "truncated E2 82 sequence: truncated multibyte sequence"
+    },
+    {
+      "id": "refuse-invalid-utf8-surrogate",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON valid Unicode); §6.2.4 (UTF-8 output)",
+      "kind": "refuse_bytes",
+      "input_hex": "5b22eda080225d",
+      "error_kind": "invalid_utf8",
+      "note": "ED A0 80 (UTF-8 encoding of U+D800): surrogates are not encodable in valid UTF-8"
+    },
+    {
+      "id": "refuse-invalid-utf8-lone-continuation",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON valid Unicode); §6.2.4 (UTF-8 output)",
+      "kind": "refuse_bytes",
+      "input_hex": "5b2280225d",
+      "error_kind": "invalid_utf8",
+      "note": "lone continuation byte 0x80: invalid UTF-8 start byte"
+    },
+    {
+      "id": "refuse-invalid-utf8-key",
+      "spec": "RFC 7493 (rule-derived)",
+      "source": "RFC 8785 §3.1 / OSTERA TS 1000 v1.0 §6.1 (I-JSON valid Unicode); §6.2.4 (UTF-8 output)",
+      "kind": "refuse_bytes",
+      "input_hex": "7b22ff223a317d",
+      "error_kind": "invalid_utf8",
+      "note": "0xFF in an object key: not valid UTF-8"
+    }
+  ]
+}

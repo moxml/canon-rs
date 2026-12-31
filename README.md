@@ -86,10 +86,12 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
   (e.g. `"08"` double-quoted vs Psych's `'08'`, `--- null` vs `--- `,
   `1e15` vs `1e15`/`1000000000000000.0` float spellings), and canon's
   canonical YAML contract is Psych bytes.
-* **JSON** — canon-rs's own RFC 8785 JCS parser/serializer. The
-  `yeptris::json` value parser is not used for JCS: RFC 8785 requires
+* **JSON** — canon-rs's own RFC 8785 / OSTERA TS 1000 v1.0 JCS parser/serializer.
+  The `yeptris::json` value parser is not used for JCS: RFC 8785 requires
   exact number-token preservation, duplicate-key refusal, and
-  lone-surrogate refusal, which a generic value model discards.
+  lone-surrogate refusal, which a generic value model discards. The dual
+  conformance vectors (shared byte-for-byte with the Ruby gem) live in
+  `tests/fixtures/jcs_vectors/vectors.json` and run in `tests/jcs_vectors.rs`.
 * **TOML** — `teptris` crate (libteptris, the TOML 1.1 parser/emitter —
   the same engine the Ruby gem `teptris` binds for `Canon::Toml`):
   parsing into `TomlValue` and the TOML 1.1 permissive grammar. Canonical
@@ -117,7 +119,7 @@ canon-rs dogfoods the same native engine tier as the Ruby `canon` gem:
 | Format | `canonical_form` | `canonical_digest` | Notes |
 | --- | --- | --- | --- |
 | `Xml` | Inclusive C14N 1.1 via the `leptris` crate (`with_comments` toggle) | SHA-256 of the C14N form — matches `Canon.digest_xml` | Whitespace-only runs drop only as indentation between elements (canon's own port of Ruby `WhitespacePolicy.prune_ignorable_blanks`: a blank run survives as an element's only child, after a text sibling, or when the element's first kept child is text (libxml2 areBlanks), and `xml:space="preserve"` suspends the drop until `xml:space="default"`). CDATA is escaped as text and its whitespace is literal. Relative namespace URIs are refused with `Error::XmlRelativeNamespaceUri`. |
-| `Json` | RFC 8785 JCS matching `Canon::Json::JCS` | SHA-256 of the JCS form | UTF-16 code-unit key sort, ES6 number serialization, RFC 8785 §3.2.2.2 escapes, `-0.0` → `0`, duplicate-key / lone-surrogate / `> 2^53` integer / non-finite refusals. |
+| `Json` | RFC 8785 / OSTERA TS 1000 v1.0 JCS matching `Canon::Json::JCS` | SHA-256 of the JCS form | UTF-16 code-unit key sort, ECMAScript `Number::toString` serialization (nearest/ties-to-even at 16/17 digits), RFC 8785 §3.2.2.2 escapes, `-0.0` → `0`, duplicate-key / lone-surrogate / `> 2^53` integer / non-finite refusals. |
 | `Yaml` | Deterministic key-sorted YAML matching `Canon::Formatters::YamlFormatter` | SHA-256 of the YAML form — matches `Canon.digest_yaml` | Parsed on the `yeptris` DOM; see "Engines" and "Matched YAML subset" below. |
 | `Toml` | Canon's deterministic canonical TOML 1.1 form matching Ruby `Canon::Toml` | SHA-256 of the canonical TOML — matches `Canon.toml_canonical_digest` | Parsed on the `teptris` engine; key-sorted `[table]` / `[[array-of-tables]]` sections, normalized surface forms, canonical scalars; see "TOML 1.1 canonical form" below. |
 | `String` | — (comparison-only format, matching Ruby Canon's `:string`) | — | Equivalence is exact string equality; `canonical_form` returns `Error::UnsupportedFormat`. |
@@ -1156,7 +1158,7 @@ every valid N-Quads document `x`, and `equivalent(a, b)` implies
 
 Test vectors: `tests/rdfc.rs` drives the vendored W3C RDFC-1.0 test suite
 in `tests/fixtures/rdfc10/` (upstream `w3c/rdf-canon` commit
-`5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633`, see `PROVENANCE.md` and
+`5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633`, see `PROVENANCE.txt` and
 `LICENCE.md`), plus the informative examples of the specification. The
 cross-runtime identity corpus carries an `rdfc_canonical` section
 re-derived from the released Ruby canon gem
@@ -1658,4 +1660,7 @@ performance sanity live in `tests/semantic_diff.rs`. The streaming lane's corpus
 parity and divergence ledger, chunk-boundary independence and writer
 behaviour contracts live in `tests/streaming.rs`; the bounded-memory
 proof (counting allocator over generated documents) lives in
-`tests/streaming_memory.rs`.
+`tests/streaming_memory.rs`. The dual JCS conformance suite (RFC 8785 and
+OSTERA TS 1000 v1.0 vectors, rule-derived ECMA-262 threshold/tie cases and
+non-I-JSON refusal cases, shared byte-for-byte with the Ruby gem's
+`spec/fixtures/jcs_vectors/`) lives in `tests/jcs_vectors.rs`.

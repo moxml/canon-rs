@@ -4,15 +4,46 @@ use crate::error::{Error, Result};
 
 /// Returns the shortest round-trip significant digits (no leading or
 /// trailing zeroes) and the base-10 exponent of the first digit.
+///
+/// The 16- and 17-digit cases follow the ECMA-262 `Number::toString`
+/// rule: among the shortest decimals that round-trip to the double,
+/// choose the one closest to the exact value — the even digit on an
+/// exact tie. Rust's shortest formatter rounds such ties upward (e.g.
+/// `1424953923781206.25` renders as `1424953923781206.3`), so the
+/// 16- and 17-digit case is re-rendered with the correctly rounded
+/// (round-half-to-even) form, matching ECMAScript and Ruby's
+/// `Float#to_s` (`1424953923781206.2`). That form is adopted only when
+/// it round-trips to the same double: at a binade boundary the
+/// mathematically nearest decimal can fall outside the rounding
+/// interval, and Rust's shortest form already carries the correct
+/// round-tripping digit there. Shorter digit counts cannot tie: their
+/// decimal spacing exceeds the double's ulp.
 #[must_use]
 pub fn shortest_digits(value: f64) -> (String, i32) {
-    let scientific = format!("{value:e}");
+    let magnitude = value.abs();
+    let scientific = format!("{magnitude:e}");
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("Rust LowerExp always emits an exponent");
     let mut digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     while digits.len() > 1 && digits.ends_with('0') {
         digits.pop();
+    }
+    if digits.len() >= 16 {
+        let rounded = format!("{:.*e}", digits.len() - 1, magnitude);
+        if let Some((rounded_mantissa, rounded_exponent)) = rounded.split_once('e') {
+            if rounded.parse::<f64>() == Ok(magnitude) {
+                let mut rounded_digits: String =
+                    rounded_mantissa.chars().filter(|c| *c != '.').collect();
+                while rounded_digits.len() > 1 && rounded_digits.ends_with('0') {
+                    rounded_digits.pop();
+                }
+                return (
+                    rounded_digits,
+                    rounded_exponent.parse().expect("exponent is an integer"),
+                );
+            }
+        }
     }
     (digits, exponent.parse().expect("exponent is an integer"))
 }

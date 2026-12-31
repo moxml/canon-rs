@@ -216,6 +216,45 @@ corpus.fetch("jcs").each do |name, c|
   end
 end
 
+# The dual JCS conformance vector set (RFC 8785 + OSTERA TS 1000 v1.0,
+# moxml/canon#481): the same fixture the Rust suite (tests/jcs_vectors.rs)
+# and the Ruby spec (spec/canon/json/jcs_vectors_spec.rb) drive. The
+# released gem may predate the single Canon::Json::JCS::Error refusal
+# class, so refusals accept any StandardError while the vectors pin the
+# canonical bytes and that a refusal occurs.
+jcs_vectors_path = File.join(ROOT, "tests", "fixtures", "jcs_vectors",
+                             "vectors.json")
+if File.exist?(jcs_vectors_path)
+  jcs_vectors = JSON.parse(File.read(jcs_vectors_path, encoding: "UTF-8"))
+  jcs_vectors.fetch("cases").each do |c|
+    id = c.fetch("id")
+    case c.fetch("kind")
+    when "canonicalize"
+      actual = Canon::Json::JCS.canonicalize(c.fetch("input"))
+      compare("jcs_vectors/#{id}", c.fetch("expected"), actual)
+      if (hex = c["expected_hex"])
+        compare("jcs_vectors/#{id} bytes", hex, actual.b.unpack1("H*"))
+      end
+    when "canonicalize_number"
+      value = [c.fetch("bits")].pack("H*").unpack1("G")
+      compare("jcs_vectors/#{id}", c.fetch("expected"),
+              Canon::Json::JCS.serialize(value))
+    when "refuse_json"
+      expect_error("jcs_vectors/#{id}") do
+        Canon::Json::JCS.canonicalize(c.fetch("input"))
+      end
+    when "refuse_number"
+      value = [c.fetch("bits")].pack("H*").unpack1("G")
+      expect_error("jcs_vectors/#{id}") { Canon::Json::JCS.serialize(value) }
+    when "refuse_bytes"
+      bytes = [c.fetch("input_hex")].pack("H*")
+      expect_error("jcs_vectors/#{id}") { Canon::Json::JCS.canonicalize(bytes) }
+    else
+      failures << "jcs_vectors/#{id}: unknown kind #{c.fetch('kind').inspect}"
+    end
+  end
+end
+
 corpus.fetch("json_formatter").each do |name, c|
   input = c.fetch("input")
   compare("json_formatter/#{name}", c["form"], Canon.format_json(input)) if c["form"]
