@@ -18,7 +18,9 @@ import {
   ruby_canonical_digest,
   jcs_canonicalize,
   equivalent,
+  equivalent_options,
   diff,
+  diff_options,
   semantic_diff,
   semantic_diff_options,
   semantic_equivalent,
@@ -170,9 +172,17 @@ for (const [section, format] of Object.entries(formats)) {
     for (const [profile, expected] of Object.entries(c.results)) {
       if (format === "yaml") {
         refusesYaml(`${section}/${name}/${profile}`, () => equivalent(format, c.a, c.b, profile));
+        refusesYaml(`${section}/${name}/${profile} (options)`, () =>
+          equivalent_options(format, c.a, c.b, JSON.stringify({ profile })),
+        );
         continue;
       }
       check(`${section}/${name}/${profile}`, equivalent(format, c.a, c.b, profile), expected);
+      check(
+        `${section}/${name}/${profile} (equivalent_options)`,
+        equivalent_options(format, c.a, c.b, JSON.stringify({ profile })),
+        expected,
+      );
     }
   }
 }
@@ -182,6 +192,9 @@ for (const section of ["json_diffs", "yaml_diffs"]) {
   for (const [name, c] of Object.entries(corpus[section])) {
     if (format === "yaml") {
       refusesYaml(`${section}/${name}`, () => diff(format, c.a, c.b, c.profile));
+      refusesYaml(`${section}/${name} (options)`, () =>
+        diff_options(format, c.a, c.b, JSON.stringify({ profile: c.profile })),
+      );
       continue;
     }
     const result = JSON.parse(diff(format, c.a, c.b, c.profile));
@@ -192,7 +205,148 @@ for (const section of ["json_diffs", "yaml_diffs"]) {
       JSON.stringify(pairs),
       JSON.stringify(c.differences.map((d) => [d.path, d.code])),
     );
+    // A profile-only options object must produce the exact same JSON
+    // text as the profile-only export.
+    check(
+      `${section}/${name} diff_options`,
+      diff_options(format, c.a, c.b, JSON.stringify({ profile: c.profile })),
+      diff(format, c.a, c.b, c.profile),
+    );
   }
+}
+
+// diff_options / equivalent_options: the custom per-dimension match
+// options (the options JSON schema documented in the README).
+{
+  const commentsA = "<root><!-- a --><x/></root>";
+  const commentsB = "<root><!-- b --><x/></root>";
+  check(
+    "diff_options/xml default comments strict",
+    equivalent_options("xml", commentsA, commentsB, "{}"),
+    false,
+  );
+  check(
+    "diff_options/xml comments ignored",
+    equivalent_options(
+      "xml",
+      commentsA,
+      commentsB,
+      JSON.stringify({ match: { comments: "ignore" } }),
+    ),
+    true,
+  );
+
+  const orderedA = '<r a="1" b="2"/>';
+  const orderedB = '<r b="2" a="1"/>';
+  check(
+    "diff_options/xml attribute order default",
+    equivalent_options("xml", orderedA, orderedB, "{}"),
+    true,
+  );
+  check(
+    "diff_options/xml attribute order strict",
+    equivalent_options(
+      "xml",
+      orderedA,
+      orderedB,
+      JSON.stringify({ match: { attribute_order: "strict" } }),
+    ),
+    false,
+  );
+
+  const textA = "<r>alpha   beta</r>";
+  const textB = "<r>alpha beta</r>";
+  check(
+    "diff_options/xml text normalized",
+    equivalent_options(
+      "xml",
+      textA,
+      textB,
+      JSON.stringify({ match: { text_content: "normalize" } }),
+    ),
+    true,
+  );
+  check(
+    "diff_options/xml attribute values normalized",
+    equivalent_options(
+      "xml",
+      '<r a="alpha   beta"/>',
+      '<r a="alpha beta"/>',
+      JSON.stringify({ match: { attribute_values: "normalize" } }),
+    ),
+    true,
+  );
+  check(
+    "diff_options/xml element position ignored",
+    equivalent_options(
+      "xml",
+      "<r><a/><b/></r>",
+      "<r><b/><a/></r>",
+      JSON.stringify({ match: { element_position: "ignore" } }),
+    ),
+    true,
+  );
+  check(
+    "diff_options/xml namespace prefix ignored",
+    equivalent_options(
+      "xml",
+      '<a:r xmlns:a="urn:x"><a:c/></a:r>',
+      '<b:r xmlns:b="urn:x"><b:c/></b:r>',
+      JSON.stringify({ match: { namespace_prefix: "ignore" } }),
+    ),
+    true,
+  );
+  check(
+    "diff_options/xml canonicalize first",
+    equivalent_options(
+      "xml",
+      "<r><!-- c --><a/></r>",
+      "<r><a/></r>",
+      JSON.stringify({ match: { canonicalize_first: true } }),
+    ),
+    true,
+  );
+
+  check(
+    "diff_options/json key order default",
+    equivalent_options("json", '{"a":1,"b":2}', '{"b":2,"a":1}', "{}"),
+    true,
+  );
+  check(
+    "diff_options/json key order strict",
+    equivalent_options(
+      "json",
+      '{"a":1,"b":2}',
+      '{"b":2,"a":1}',
+      JSON.stringify({ match: { key_order: "strict" } }),
+    ),
+    false,
+  );
+  const strictDiff = JSON.parse(
+    diff_options(
+      "json",
+      '{"a":1,"b":2}',
+      '{"b":2,"a":1}',
+      JSON.stringify({ profile: "strict", match: { key_order: "strict" } }),
+    ),
+  );
+  check("diff_options/json strict diff equivalent", strictDiff.equivalent, false);
+  check("diff_options/json strict diff profile", strictDiff.profile, "strict");
+  check("diff_options/json strict diff code", strictDiff.differences[0].code, "unequal_hash_key_order");
+
+  refusesYaml("diff_options/yaml refused", () =>
+    diff_options("yaml", "a: 1\n", "a: 1\n", "{}"),
+  );
+  refusesYaml("equivalent_options/yaml refused", () =>
+    equivalent_options("yaml", "a: 1\n", "a: 1\n", "{}"),
+  );
+  checkThrows("diff_options/invalid JSON", () => diff_options("json", "{}", "{}", "{"));
+  checkThrows("diff_options/unknown match option", () =>
+    equivalent_options("xml", "<r/>", "<r/>", JSON.stringify({ match: { bogus: "ignore" } })),
+  );
+  checkThrows("diff_options/key_order on xml", () =>
+    equivalent_options("xml", "<r/>", "<r/>", JSON.stringify({ match: { key_order: "strict" } })),
+  );
 }
 
 for (const [name, c] of Object.entries(corpus.semantic_diff ?? {})) {

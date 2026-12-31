@@ -493,7 +493,10 @@ assert!(equivalent_with_match_options(
 `namespace_prefix`, `canonicalize_first`) and `JsonMatchOptions` /
 `YamlMatchOptions` expose `key_order`. A named custom profile is a
 `ProfileDefinition::new(name, options)`; its `diff` / `equivalent` methods run
-the comparison and set `ComparisonResult.profile_definition` to the name.
+the comparison and set `ComparisonResult.profile_definition` to the name. The
+wasm face exposes the same options through `diff_options` /
+`equivalent_options` (the JSON object carries `profile` and `match`; see
+"Wasm bundle").
 
 ### Semantic tree diff
 
@@ -1335,10 +1338,29 @@ Exports: `version`, `canonical_form(format, content, with_comments)`,
 `xml_excl_c14n(xml, with_comments, inclusive_ns_prefixes, xpath)`,
 `xml_c14n_subset(xml, xpath, with_comments)`,
 `equivalent(format, first, second, profile)`,
-`diff(format, first, second, profile)` — the last returns the
-`ComparisonResult` as JSON text (`format`, `profile`,
+`equivalent_options(format, first, second, options_json)`,
+`diff(format, first, second, profile)`,
+`diff_options(format, first, second, options_json)` — `diff` and
+`diff_options` return the `ComparisonResult` as JSON text (`format`, `profile`,
 `profile_definition`, `equivalent`, `summary`, `differences` with
 `path`/`dimension`/`code`/`reason`/`value_a`/`value_b`/`normative`).
+The `_options` variants take a JSON options object: `profile` (optional
+match profile name, default `default`) and `match` (optional
+per-dimension overrides applied over the preset profile's defaults for
+the compared format, matching Ruby Canon's `match:` hash): XML/HTML
+`text_content` (`strict`/`normalize`), `attribute_values`
+(`strict`/`normalize`), `attribute_order` (`strict`/`ignore`),
+`element_position` (`strict`/`ignore`), `comments` (`strict`/`ignore`),
+`namespace_prefix` (`significant`/`ignore`) and `canonicalize_first`
+(boolean); JSON `key_order` (`strict`/`ignore`; YAML is refused in the
+bundle like every YAML surface). For example
+`{"profile":"default","match":{"comments":"ignore"}}` ignores comment
+nodes in an XML comparison, and `{"match":{"key_order":"strict"}}`
+makes JSON mapping key order significant. HTML starts from the HTML
+profile defaults (normalized text, ignored attribute order, element
+position and comments). Unknown options, match keys that do not apply
+to the compared format, and invalid values are refused with a JS error
+naming the option.
 The semantic tree diff surface is exposed as
 `semantic_diff(format, first, second, profile)`,
 `semantic_diff_options(format, first, second, options_json)` and

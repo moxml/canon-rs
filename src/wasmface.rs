@@ -44,18 +44,7 @@ fn format_from(name: &str) -> Result<Format, JsError> {
 }
 
 fn profile_from(name: &str) -> Result<Profile, JsError> {
-    match name {
-        "default" => Ok(Profile::Default),
-        "strict" => Ok(Profile::Strict),
-        "rendered" => Ok(Profile::Rendered),
-        "spec_friendly" => Ok(Profile::SpecFriendly),
-        "content_only" => Ok(Profile::ContentOnly),
-        "html4" => Ok(Profile::Html4),
-        "html5" => Ok(Profile::Html5),
-        other => Err(JsError::new(&format!(
-            "unknown profile '{other}' (expected default, strict, rendered, spec_friendly, content_only, html4 or html5)"
-        ))),
-    }
+    crate::wasm_options::profile_from_name(name).map_err(|message| JsError::new(&message))
 }
 
 fn diff_value_json(value: &DiffValue) -> serde_json::Value {
@@ -307,6 +296,61 @@ pub fn diff(format: &str, first: &str, second: &str, profile: &str) -> Result<St
     let result = diff_with_profile(format_from(format)?, first, second, profile_from(profile)?)
         .map_err(js_err)?;
     Ok(comparison_json(&result).to_string())
+}
+
+fn compare_options_from_json(
+    format: Format,
+    options_json: &str,
+) -> Result<crate::CompareOptions, JsError> {
+    crate::wasm_options::options_from_json(format, options_json)
+        .map_err(|message| JsError::new(&message))
+}
+
+/// The structured comparison as JSON text (the same shape `diff`
+/// returns) under a JSON options object.
+///
+/// `options_json` is a JSON object with:
+/// * `profile` — optional match profile name (`default`, `strict`,
+///   `rendered`, `spec_friendly`, `content_only`, `html4`, `html5`;
+///   default `default`);
+/// * `match` — optional per-dimension overrides applied over the preset
+///   profile's defaults for the compared format (Ruby Canon's `match:`
+///   hash):
+///   - XML/HTML: `text_content` (`strict`/`normalize`),
+///     `attribute_values` (`strict`/`normalize`), `attribute_order`
+///     (`strict`/`ignore`), `element_position` (`strict`/`ignore`),
+///     `comments` (`strict`/`ignore`), `namespace_prefix`
+///     (`significant`/`ignore`), `canonicalize_first` (boolean);
+///   - JSON: `key_order` (`strict`/`ignore`).
+///
+/// Unknown options, match keys that do not apply to the format, and
+/// invalid values are refused with a JS error naming the option.
+#[wasm_bindgen]
+pub fn diff_options(
+    format: &str,
+    first: &str,
+    second: &str,
+    options_json: &str,
+) -> Result<String, JsError> {
+    let format = format_from(format)?;
+    let options = compare_options_from_json(format, options_json)?;
+    let result = crate::diff_with_options(format, first, second, &options).map_err(js_err)?;
+    Ok(comparison_json(&result).to_string())
+}
+
+/// True when `first` and `second` are canonically equivalent under the
+/// JSON options object (`profile` and `match`; the same schema as
+/// `diff_options`).
+#[wasm_bindgen]
+pub fn equivalent_options(
+    format: &str,
+    first: &str,
+    second: &str,
+    options_json: &str,
+) -> Result<bool, JsError> {
+    let format = format_from(format)?;
+    let options = compare_options_from_json(format, options_json)?;
+    crate::equivalent_with_options(format, first, second, &options).map_err(js_err)
 }
 
 fn semantic_options_from_json(
