@@ -1,0 +1,489 @@
+{
+  "description": "Curated subset of the W3C JSON-LD 1.1 toRdf evaluation tests",
+  "baseIri": "https://w3c.github.io/json-ld-api/tests/",
+  "tests": [
+    {
+      "id": "#t0001",
+      "name": "Plain literal with URIs",
+      "input": "toRdf/0001-in.jsonld",
+      "expect": "toRdf/0001-out.nq"
+    },
+    {
+      "id": "#t0002",
+      "name": "Plain literal with CURIE from default context",
+      "input": "toRdf/0002-in.jsonld",
+      "expect": "toRdf/0002-out.nq"
+    },
+    {
+      "id": "#t0003",
+      "name": "Default subject is BNode",
+      "input": "toRdf/0003-in.jsonld",
+      "expect": "toRdf/0003-out.nq"
+    },
+    {
+      "id": "#t0004",
+      "name": "Literal with language tag",
+      "input": "toRdf/0004-in.jsonld",
+      "expect": "toRdf/0004-out.nq"
+    },
+    {
+      "id": "#t0006",
+      "name": "Typed literal",
+      "input": "toRdf/0006-in.jsonld",
+      "expect": "toRdf/0006-out.nq"
+    },
+    {
+      "id": "#t0007",
+      "name": "Tests 'a' generates rdf:type and object is implicit IRI",
+      "input": "toRdf/0007-in.jsonld",
+      "expect": "toRdf/0007-out.nq"
+    },
+    {
+      "id": "#t0013",
+      "name": "Creation of an empty list",
+      "input": "toRdf/0013-in.jsonld",
+      "expect": "toRdf/0013-out.nq"
+    },
+    {
+      "id": "#t0015",
+      "name": "Creation of a list with multiple elements",
+      "input": "toRdf/0015-in.jsonld",
+      "expect": "toRdf/0015-out.nq"
+    },
+    {
+      "id": "#t0022",
+      "name": "Test coercion of double value",
+      "input": "toRdf/0022-in.jsonld",
+      "expect": "toRdf/0022-out.nq"
+    },
+    {
+      "id": "#t0023",
+      "name": "Test coercion of integer value",
+      "input": "toRdf/0023-in.jsonld",
+      "expect": "toRdf/0023-out.nq"
+    },
+    {
+      "id": "#t0024",
+      "name": "Test coercion of boolean value",
+      "input": "toRdf/0024-in.jsonld",
+      "expect": "toRdf/0024-out.nq"
+    },
+    {
+      "id": "#t0025",
+      "name": "Test list coercion with single element",
+      "input": "toRdf/0025-in.jsonld",
+      "expect": "toRdf/0025-out.nq"
+    },
+    {
+      "id": "#t0027",
+      "name": "Simple named graph (Wikidata)",
+      "input": "toRdf/0027-in.jsonld",
+      "expect": "toRdf/0027-out.nq"
+    },
+    {
+      "id": "#t0029",
+      "name": "named graph with embedded named graph",
+      "input": "toRdf/0029-in.jsonld",
+      "expect": "toRdf/0029-out.nq"
+    },
+    {
+      "id": "#t0031",
+      "name": "Reverse property",
+      "input": "toRdf/0031-in.jsonld",
+      "expect": "toRdf/0031-out.nq"
+    },
+    {
+      "id": "#t0035",
+      "name": "non-fractional numbers converted to xsd:double",
+      "input": "toRdf/0035-in.jsonld",
+      "expect": "toRdf/0035-out.nq"
+    },
+    {
+      "id": "#t0036",
+      "name": "Use nodeMapGeneration bnode labels",
+      "input": "toRdf/0036-in.jsonld",
+      "expect": "toRdf/0036-out.nq"
+    },
+    {
+      "id": "#t0119",
+      "name": "Blank nodes with reverse properties",
+      "input": "toRdf/0119-in.jsonld",
+      "expect": "toRdf/0119-out.nq"
+    },
+    {
+      "id": "#t0120",
+      "name": "IRI Resolution (0)",
+      "input": "toRdf/0120-in.jsonld",
+      "expect": "toRdf/0120-out.nq"
+    },
+    {
+      "id": "#t0130",
+      "name": "IRI Resolution (10)",
+      "input": "toRdf/0130-in.jsonld",
+      "expect": "toRdf/0130-out.nq"
+    },
+    {
+      "id": "#t0133",
+      "name": "Reverse term with property based indexed container",
+      "input": "toRdf/0133-in.jsonld",
+      "expect": "toRdf/0133-out.nq"
+    },
+    {
+      "id": "#te006",
+      "name": "alias keywords",
+      "input": "toRdf/e006-in.jsonld",
+      "expect": "toRdf/e006-out.nq"
+    },
+    {
+      "id": "#te009",
+      "name": "@graph with terms",
+      "input": "toRdf/e009-in.jsonld",
+      "expect": "toRdf/e009-out.nq"
+    },
+    {
+      "id": "#te030",
+      "name": "Language maps",
+      "input": "toRdf/e030-in.jsonld",
+      "expect": "toRdf/e030-out.nq"
+    },
+    {
+      "id": "#te035",
+      "name": "Language maps with @vocab, default language, and colliding property",
+      "input": "toRdf/e035-in.jsonld",
+      "expect": "toRdf/e035-out.nq"
+    },
+    {
+      "id": "#te036",
+      "name": "Expanding @index",
+      "input": "toRdf/e036-in.jsonld",
+      "expect": "toRdf/e036-out.nq"
+    },
+    {
+      "id": "#te037",
+      "name": "Expanding @reverse",
+      "input": "toRdf/e037-in.jsonld",
+      "expect": "toRdf/e037-out.nq"
+    },
+    {
+      "id": "#te041",
+      "name": "Reset the default language",
+      "input": "toRdf/e041-in.jsonld",
+      "expect": "toRdf/e041-out.nq"
+    },
+    {
+      "id": "#te047",
+      "name": "Remove free-floating set values and lists",
+      "input": "toRdf/e047-in.jsonld",
+      "expect": "toRdf/e047-out.nq"
+    },
+    {
+      "id": "#te060",
+      "name": "Overwrite document base with @base and reset it again",
+      "input": "toRdf/e060-in.jsonld",
+      "expect": "toRdf/e060-out.nq"
+    },
+    {
+      "id": "#te062",
+      "name": "Various relative IRIs with with @base",
+      "input": "toRdf/e062-in.jsonld",
+      "expect": "toRdf/e062-out.nq"
+    },
+    {
+      "id": "#te069",
+      "name": "Compact IRI as term with type mapping",
+      "input": "toRdf/e069-in.jsonld",
+      "expect": "toRdf/e069-out.nq"
+    },
+    {
+      "id": "#te113",
+      "name": "context with JavaScript Object property names",
+      "input": "toRdf/e113-in.jsonld",
+      "expect": "toRdf/e113-out.nq"
+    },
+    {
+      "id": "#tc014",
+      "name": "type-scoped context nullification",
+      "input": "toRdf/c014-in.jsonld",
+      "expect": "toRdf/c014-out.nq"
+    },
+    {
+      "id": "#tc018",
+      "name": "multiple type-scoped types resolved against previous context",
+      "input": "toRdf/c018-in.jsonld",
+      "expect": "toRdf/c018-out.nq"
+    },
+    {
+      "id": "#tc031",
+      "name": "@context resolutions respects relative URLs.",
+      "input": "toRdf/c031-in.jsonld",
+      "expect": "toRdf/c031-out.nq"
+    },
+    {
+      "id": "#tc037",
+      "name": "property-scoped contexts which are alias of @nest",
+      "input": "toRdf/c037-in.jsonld",
+      "expect": "toRdf/c037-out.nq"
+    },
+    {
+      "id": "#tc038",
+      "name": "Bibframe example (poor-mans inferrence)",
+      "input": "toRdf/c038-in.jsonld",
+      "expect": "toRdf/c038-out.nq"
+    },
+    {
+      "id": "#tn001",
+      "name": "Expands input using @nest",
+      "input": "toRdf/n001-in.jsonld",
+      "expect": "toRdf/n001-out.nq"
+    },
+    {
+      "id": "#tn002",
+      "name": "Expands input using aliased @nest",
+      "input": "toRdf/n002-in.jsonld",
+      "expect": "toRdf/n002-out.nq"
+    },
+    {
+      "id": "#tn005",
+      "name": "Nested nested containers",
+      "input": "toRdf/n005-in.jsonld",
+      "expect": "toRdf/n005-out.nq"
+    },
+    {
+      "id": "#tin01",
+      "name": "Basic Included array",
+      "input": "toRdf/in01-in.jsonld",
+      "expect": "toRdf/in01-out.nq"
+    },
+    {
+      "id": "#tin02",
+      "name": "Basic Included object",
+      "input": "toRdf/in02-in.jsonld",
+      "expect": "toRdf/in02-out.nq"
+    },
+    {
+      "id": "#tin06",
+      "name": "json.api example",
+      "input": "toRdf/in06-in.jsonld",
+      "expect": "toRdf/in06-out.nq"
+    },
+    {
+      "id": "#tli01",
+      "name": "@list containing @list",
+      "input": "toRdf/li01-in.jsonld",
+      "expect": "toRdf/li01-out.nq"
+    },
+    {
+      "id": "#tli03",
+      "name": "@list containing @list (with coercion)",
+      "input": "toRdf/li03-in.jsonld",
+      "expect": "toRdf/li03-out.nq"
+    },
+    {
+      "id": "#tm008",
+      "name": "When type is in a type map",
+      "input": "toRdf/m008-in.jsonld",
+      "expect": "toRdf/m008-out.nq"
+    },
+    {
+      "id": "#tm018",
+      "name": "string value of type map expands to node reference with @type: @id",
+      "input": "toRdf/m018-in.jsonld",
+      "expect": "toRdf/m018-out.nq"
+    },
+    {
+      "id": "#tpi06",
+      "name": "property-valued index expands to property value, instead of @index (value)",
+      "input": "toRdf/pi06-in.jsonld",
+      "expect": "toRdf/pi06-out.nq"
+    },
+    {
+      "id": "#tpi08",
+      "name": "property-valued index expands to property value, instead of @index (node)",
+      "input": "toRdf/pi08-in.jsonld",
+      "expect": "toRdf/pi08-out.nq"
+    },
+    {
+      "id": "#tpi10",
+      "name": "property-valued index does not output property for @none",
+      "input": "toRdf/pi10-in.jsonld",
+      "expect": "toRdf/pi10-out.nq"
+    },
+    {
+      "id": "#tjs03",
+      "name": "Transform JSON literal (double)",
+      "input": "toRdf/js03-in.jsonld",
+      "expect": "toRdf/js03-out.nq"
+    },
+    {
+      "id": "#tjs06",
+      "name": "Transform JSON literal (object)",
+      "input": "toRdf/js06-in.jsonld",
+      "expect": "toRdf/js06-out.nq"
+    },
+    {
+      "id": "#tjs16",
+      "name": "Transform JSON literal aleady in expanded form with aliased keys",
+      "input": "toRdf/js16-in.jsonld",
+      "expect": "toRdf/js16-out.nq"
+    },
+    {
+      "id": "#tdi09",
+      "name": "rdfDirection: i18n-datatype with direction and no language",
+      "input": "toRdf/di09-in.jsonld",
+      "expect": "toRdf/di09-out.nq",
+      "option": {
+        "rdfDirection": "i18n-datatype"
+      }
+    },
+    {
+      "id": "#tdi10",
+      "name": "rdfDirection: i18n-datatype with direction and language",
+      "input": "toRdf/di10-in.jsonld",
+      "expect": "toRdf/di10-out.nq",
+      "option": {
+        "rdfDirection": "i18n-datatype"
+      }
+    },
+    {
+      "id": "#tdi11",
+      "name": "rdfDirection: compound-literal with direction and no language",
+      "input": "toRdf/di11-in.jsonld",
+      "expect": "toRdf/di11-out.nq",
+      "option": {
+        "rdfDirection": "compound-literal"
+      }
+    },
+    {
+      "id": "#tdi12",
+      "name": "rdfDirection: compound-literal with direction and language",
+      "input": "toRdf/di12-in.jsonld",
+      "expect": "toRdf/di12-out.nq",
+      "option": {
+        "rdfDirection": "compound-literal"
+      }
+    },
+    {
+      "id": "#trt01",
+      "name": "Representing numbers >= 1e21",
+      "input": "toRdf/rt01-in.jsonld",
+      "expect": "toRdf/rt01-out.nq"
+    },
+    {
+      "id": "#twf01",
+      "name": "Triples including invalid subject IRIs are rejected",
+      "input": "toRdf/wf01-in.jsonld",
+      "expect": "toRdf/wf01-out.nq"
+    },
+    {
+      "id": "#twf04",
+      "name": "Triples including invalid type IRIs are rejected",
+      "input": "toRdf/wf04-in.jsonld",
+      "expect": "toRdf/wf04-out.nq"
+    },
+    {
+      "id": "#twf05",
+      "name": "Triples including invalid language tags are rejected",
+      "input": "toRdf/wf05-in.jsonld",
+      "expect": "toRdf/wf05-out.nq"
+    },
+    {
+      "id": "#te077",
+      "name": "expandContext option",
+      "input": "toRdf/e077-in.jsonld",
+      "expect": "toRdf/e077-out.nq",
+      "option": {
+        "expandContext": "toRdf/e077-context.jsonld"
+      }
+    },
+    {
+      "id": "#te126",
+      "name": "A scoped context may include itself recursively (direct)",
+      "input": "toRdf/e126-in.jsonld",
+      "expect": "toRdf/e126-out.nq"
+    },
+    {
+      "id": "#ter04",
+      "name": "Error dereferencing a remote context",
+      "input": "toRdf/er04-in.jsonld",
+      "expect_error": "loading remote context failed"
+    },
+    {
+      "id": "#ter01",
+      "name": "Keywords cannot be aliased to other keywords",
+      "input": "toRdf/er01-in.jsonld",
+      "expect_error": "keyword redefinition"
+    },
+    {
+      "id": "#ter10",
+      "name": "Cyclic IRI mapping",
+      "input": "toRdf/er10-in.jsonld",
+      "expect_error": "cyclic IRI mapping"
+    },
+    {
+      "id": "#ter14",
+      "name": "Invalid reverse property (contains @id)",
+      "input": "toRdf/er14-in.jsonld",
+      "expect_error": "invalid reverse property"
+    },
+    {
+      "id": "#ter26",
+      "name": "Colliding keywords",
+      "input": "toRdf/er26-in.jsonld",
+      "expect_error": "colliding keywords"
+    },
+    {
+      "id": "#ter27",
+      "name": "Invalid @id value",
+      "input": "toRdf/er27-in.jsonld",
+      "expect_error": "invalid @id value"
+    },
+    {
+      "id": "#ter30",
+      "name": "Invalid language-tagged string",
+      "input": "toRdf/er30-in.jsonld",
+      "expect_error": "invalid language-tagged string"
+    },
+    {
+      "id": "#ter38",
+      "name": "Invalid value object (@type and @language)",
+      "input": "toRdf/er38-in.jsonld",
+      "expect_error": "invalid value object"
+    },
+    {
+      "id": "#ter40",
+      "name": "Invalid typed value",
+      "input": "toRdf/er40-in.jsonld",
+      "expect_error": "invalid typed value"
+    },
+    {
+      "id": "#ter54",
+      "name": "Invalid value object, multiple values for @type.",
+      "input": "toRdf/er54-in.jsonld",
+      "expect_error": "invalid typed value"
+    },
+    {
+      "id": "#tec02",
+      "name": "Term definition on @type with empty map",
+      "input": "toRdf/ec02-in.jsonld",
+      "expect_error": "keyword redefinition"
+    },
+    {
+      "id": "#tin07",
+      "name": "Error if @included value is a string",
+      "input": "toRdf/in07-in.jsonld",
+      "expect_error": "invalid @included value"
+    },
+    {
+      "id": "#tpr32",
+      "name": "Protected @type cannot be overridden.",
+      "input": "toRdf/pr32-in.jsonld",
+      "expect_error": "protected term redefinition"
+    },
+    {
+      "id": "#te123",
+      "name": "Value objects including invalid literal datatype IRIs are rejected",
+      "input": "toRdf/e123-in.jsonld",
+      "expect_error": "invalid typed value"
+    }
+  ]
+}

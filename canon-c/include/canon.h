@@ -4,10 +4,11 @@
  * Canonicalization, canonical digests, equivalence, structured comparison,
  * structural three-way merge and patch (RFC 6902, RFC 5261, RFC 7396) for
  * XML, JSON, YAML and HTML, plus RFC 8949 Section 4.2.1 deterministic CBOR
- * encoding, digest, equivalence and diff for binary CBOR, and W3C RDF
- * Dataset Canonicalization 1.0 (RDFC-1.0) canonical N-Quads, digest,
- * equivalence and diff for N-Quads datasets, backed by the one Rust
- * implementation (canon-rs).
+ * encoding, digest, equivalence and diff for binary CBOR, W3C RDF Dataset
+ * Canonicalization 1.0 (RDFC-1.0) canonical N-Quads, digest, equivalence
+ * and diff for N-Quads datasets, and JSON-LD 1.1 expansion to RDF with
+ * RDFC-1.0 canonical N-Quads, digest and equivalence, backed by the one
+ * Rust implementation (canon-rs).
  *
  * ABI version
  * -----------
@@ -65,6 +66,13 @@
  *   pairs like every other text surface. A NULL pointer with length 0 is
  *   the empty document (a valid empty dataset); a NULL pointer with
  *   non-zero length is CANON_ERROR_INVALID_ARGUMENT.
+ * - The canon_jsonld_* functions take (pointer, length) UTF-8 JSON-LD
+ *   1.1 text pairs with the default options: no static context map and no
+ *   resolver are supplied over the C ABI, so remote contexts are always
+ *   refused (CANON_ERROR_PARSE; canon never performs network access).
+ *   A NULL pointer with length 0 is the empty text, which is not a JSON
+ *   document and is refused by the JSON parser (CANON_ERROR_PARSE); a
+ *   NULL pointer with non-zero length is CANON_ERROR_INVALID_ARGUMENT.
  *
  * Error handling
  * --------------
@@ -285,6 +293,32 @@ CANON_API canon_result *canon_rdfc_diff(const char *first,
                                         size_t first_len,
                                         const char *second,
                                         size_t second_len);
+
+/* -- JSON-LD 1.1 expansion to RDF ---------------------------------------- */
+
+/* W3C JSON-LD 1.1 expansion to an RDF dataset, canonicalized under
+ * W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0): the canonical N-Quads
+ * form of the JSON-LD document (input: UTF-8 text, input_len bytes).
+ * Remote contexts are refused (no context loader over the C ABI; no
+ * network access). Blank nodes are relabeled c14n0, c14n1, ... and
+ * statements sorted into code point order, each ending " .\n"; an empty
+ * dataset yields an empty payload. */
+CANON_API canon_result *canon_jsonld_canonical_rdf(const char *input,
+                                                   size_t input_len);
+
+/* Lowercase SHA-256 hex digest of the canonical N-Quads form of a
+ * JSON-LD 1.1 document's RDF dataset (64 ASCII bytes, no newline). */
+CANON_API canon_result *canon_jsonld_canonical_digest(const char *input,
+                                                      size_t input_len);
+
+/* Sets *out_equivalent to 1 when first and second are JSON-LD 1.1
+ * documents describing equivalent RDF datasets (identical RDFC-1.0
+ * canonical N-Quads forms), 0 otherwise, and returns CANON_OK. */
+CANON_API canon_status canon_jsonld_equivalent(const char *first,
+                                               size_t first_len,
+                                               const char *second,
+                                               size_t second_len,
+                                               int *out_equivalent);
 
 /* -- comparison ---------------------------------------------------------- */
 

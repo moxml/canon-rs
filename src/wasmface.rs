@@ -17,6 +17,8 @@ use crate::{
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize as rs_jcs_canonicalize,
+    jsonld_canonical_digest as rs_jsonld_canonical_digest,
+    jsonld_canonical_rdf as rs_jsonld_canonical_rdf, jsonld_equivalent as rs_jsonld_equivalent,
     jsonl_canonical_digest_with as rs_jsonl_canonical_digest_with,
     jsonl_canonical_form_with as rs_jsonl_canonical_form_with, jsonl_digests as rs_jsonl_digests,
     jsonl_equivalent_with as rs_jsonl_equivalent_with,
@@ -822,4 +824,28 @@ pub fn jsonl_digests(input: &str) -> Result<Vec<String>, JsError> {
 #[wasm_bindgen]
 pub fn jsonl_equivalent(first: &str, second: &str, sorted: bool) -> Result<bool, JsError> {
     rs_jsonl_equivalent_with(first, second, &JsonlOptions { sorted }).map_err(js_err)
+}
+
+// -- JSON-LD 1.1 expansion to RDF (with RDFC-1.0 canonicalization) --------
+
+/// W3C JSON-LD 1.1 expansion to an RDF dataset, RDFC-1.0 canonical
+/// N-Quads form of a JSON-LD document (default options: remote contexts
+/// are refused, no network access).
+#[wasm_bindgen]
+pub fn jsonld_canonical_rdf(input: &str) -> Result<String, JsError> {
+    rs_jsonld_canonical_rdf(input).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex digest of the canonical N-Quads form of a
+/// JSON-LD document's RDF dataset.
+#[wasm_bindgen]
+pub fn jsonld_canonical_digest(input: &str) -> Result<String, JsError> {
+    rs_jsonld_canonical_digest(input).map_err(js_err)
+}
+
+/// True when two JSON-LD documents describe equivalent RDF datasets
+/// (identical RDFC-1.0 canonical N-Quads forms).
+#[wasm_bindgen]
+pub fn jsonld_equivalent(first: &str, second: &str) -> Result<bool, JsError> {
+    rs_jsonld_equivalent(first, second).map_err(js_err)
 }

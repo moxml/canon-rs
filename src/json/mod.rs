@@ -67,6 +67,15 @@ impl JsonValue {
         }
     }
 
+    /// String view when the value is a JSON string.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JsonValue::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Ruby-style `to_s` rendering for a value (used in diff paths).
     #[must_use]
     pub fn ruby_to_s(&self) -> String {

@@ -136,6 +136,9 @@ example.exe
 | `canon_jsonl_canonical_digest(input, input_len, sorted)` | `canon_result *` | SHA-256 hex digest of the canonical JSON Lines records (newline-free; one-record digest matches `canon_canonical_digest("json", ...)`) |
 | `canon_jsonl_digests(input, input_len)` | `canon_result *` | Per-record SHA-256 hex digests as a JSON array of strings |
 | `canon_jsonl_equivalent(first, first_len, second, second_len, sorted, out_equivalent)` | `canon_status` | JSON Lines equivalence (order-sensitive by default, sorted multiset when `sorted` is non-zero) |
+| `canon_jsonld_canonical_rdf(input, input_len)` | `canon_result *` | JSON-LD 1.1 expansion to RDF, RDFC-1.0 canonical N-Quads |
+| `canon_jsonld_canonical_digest(input, input_len)` | `canon_result *` | SHA-256 hex digest of the canonical N-Quads form |
+| `canon_jsonld_equivalent(first, first_len, second, second_len, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 (JSON-LD dataset isomorphism) |
 | `canon_equivalent(format, first, first_len, second, second_len, profile, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_diff(format, first, first_len, second, second_len, profile)` | `canon_result *` | Structured comparison as JSON text |
 | `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML/TOML/XML/HTML) as JSON text |

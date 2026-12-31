@@ -74,6 +74,17 @@ pub enum Error {
     /// N-Degree Quads work budget was exhausted (dataset poisoning
     /// defense) or an internal invariant failed.
     Rdfc(String),
+    /// JSON-LD processing refused the document: a malformed expanded
+    /// value object, an invalid keyword combination, an unsupported
+    /// term definition, a non-finite JSON number, or any other
+    /// specification-defined expansion or toRDF error.
+    JsonLd(String),
+    /// A JSON-LD remote context (`@context` URL or `@import`) was
+    /// refused: the resolved URL is not available from the static
+    /// context loader (`JsonLdOptions::contexts`) and no explicit
+    /// resolver supplied it, or its document is not a valid context.
+    /// canon never performs network access.
+    JsonLdRemoteContext(String),
     /// An I/O error from the reader or writer of a streaming call
     /// ([`crate::digest_io`] / [`crate::canonicalize_io`]).
     Io(String),
@@ -112,11 +123,15 @@ pub enum Error {
     /// `Canon::SizeLimitExceededError`): the semantic tree diff's
     /// `max_node_count` guard, or a format hazard limit (`cbor_depth`,
     /// `cbor_nodes`, `rdfc_quads`, `rdfc_depth`, `toml_depth`,
-    /// `toml_nodes`).
+    /// `toml_nodes`, `multidoc_documents`, `jsonl_lines`,
+    /// `jsonl_record_bytes`, `jsonld_depth`, `jsonld_nodes`,
+    /// `jsonld_quads`, `jsonld_context_depth`).
     SizeLimitExceeded {
         /// Limit kind (`node_count`, `cbor_depth`, `cbor_nodes`,
         /// `rdfc_quads`, `rdfc_depth`, `toml_depth`, `toml_nodes`,
-        /// `multidoc_documents`, `jsonl_lines`, `jsonl_record_bytes`).
+        /// `multidoc_documents`, `jsonl_lines`, `jsonl_record_bytes`,
+        /// `jsonld_depth`, `jsonld_nodes`, `jsonld_quads`,
+        /// `jsonld_context_depth`).
         kind: String,
         /// Actual observed size.
         actual: usize,
@@ -175,6 +190,10 @@ impl fmt::Display for Error {
             Error::CborEncode(message) => write!(f, "CBOR encode error: {message}"),
             Error::NQuadsParse(message) => write!(f, "N-Quads parse error: {message}"),
             Error::Rdfc(message) => write!(f, "RDFC-1.0 error: {message}"),
+            Error::JsonLd(message) => write!(f, "JSON-LD error: {message}"),
+            Error::JsonLdRemoteContext(message) => {
+                write!(f, "JSON-LD remote context error: {message}")
+            }
             Error::Io(message) => write!(f, "I/O error: {message}"),
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
             Error::UnsupportedPatchFormat(format) => {

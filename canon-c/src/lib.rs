@@ -49,7 +49,9 @@ use canon_rs::{
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize, jsonl_canonical_digest_with as rs_jsonl_digest,
     jsonl_canonical_form_with as rs_jsonl_form, jsonl_digests as rs_jsonl_digests,
-    jsonl_equivalent_with as rs_jsonl_equivalent, merge::merge, merge::merge_with_options, patch,
+    jsonl_equivalent_with as rs_jsonl_equivalent, jsonld_canonical_digest as rs_jsonld_digest,
+    jsonld_canonical_rdf as rs_jsonld_rdf, jsonld_equivalent as rs_jsonld_equivalent,
+    merge::merge, merge::merge_with_options, patch,
     rdfc_canonical_digest as rs_rdfc_digest, rdfc_canonicalize as rs_rdfc_canonicalize,
     rdfc_diff as rs_rdfc_diff, rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest,
     ruby_canonical_form, yaml_multidoc_canonical_digest as rs_yaml_multidoc_digest,
@@ -164,16 +166,19 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::CborDuplicateKey(_)
         | Error::CborNotDeterministic(_)
         | Error::NQuadsParse(_)
-        | Error::Rdfc(_) => CanonStatus::Parse,
-        // A CBOR, N-Quads, TOML or multi-document stream past a hazard
-        // limit is a malformed-input refusal like any other parse
-        // failure.
+        | Error::Rdfc(_)
+        | Error::JsonLd(_)
+        | Error::JsonLdRemoteContext(_) => CanonStatus::Parse,
+        // A CBOR, N-Quads, TOML, multi-document stream or JSON-LD
+        // document past a hazard limit is a malformed-input refusal
+        // like any other parse failure.
         Error::SizeLimitExceeded { kind, .. }
             if kind.starts_with("cbor_")
                 || kind.starts_with("rdfc_")
                 || kind.starts_with("toml_")
                 || kind.starts_with("multidoc_")
-                || kind.starts_with("jsonl_") =>
+                || kind.starts_with("jsonl_")
+                || kind.starts_with("jsonld_") =>
         {
             CanonStatus::Parse
         }
@@ -791,6 +796,62 @@ pub extern "C" fn canon_jsonl_equivalent(
         let second = unsafe { parse_text(second, second_len, "second") }?;
         let equivalent =
             rs_jsonl_equivalent(first, second, &jsonl_options(sorted)).map_err(abi_error)?;
+        unsafe { *out_equivalent = c_int::from(equivalent) };
+        Ok(())
+    })
+}
+
+// -- JSON-LD 1.1 expansion to RDF (with RDFC-1.0 canonicalization) --------
+
+/// RDFC-1.0 canonical N-Quads form of a JSON-LD 1.1 document's RDF
+/// dataset (UTF-8 text). Remote contexts are refused: the C ABI
+/// supplies no context loader (no network access).
+#[no_mangle]
+pub extern "C" fn canon_jsonld_canonical_rdf(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_jsonld_rdf(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Lowercase SHA-256 hex digest of the canonical N-Quads form of a
+/// JSON-LD 1.1 document's RDF dataset (64 ASCII bytes, no newline).
+#[no_mangle]
+pub extern "C" fn canon_jsonld_canonical_digest(
+    input: *const c_char,
+    input_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let input = unsafe { parse_text(input, input_len, "input") }?;
+        rs_jsonld_digest(input)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// True when two JSON-LD 1.1 documents describe equivalent RDF datasets
+/// (same RDFC-1.0 canonical N-Quads form). Writes 1 or 0 to
+/// `out_equivalent`.
+#[no_mangle]
+pub extern "C" fn canon_jsonld_equivalent(
+    first: *const c_char,
+    first_len: usize,
+    second: *const c_char,
+    second_len: usize,
+    out_equivalent: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_equivalent.is_null() {
+            return Err(AbiError::invalid("out_equivalent is NULL"));
+        }
+        let first = unsafe { parse_text(first, first_len, "first") }?;
+        let second = unsafe { parse_text(second, second_len, "second") }?;
+        let equivalent = rs_jsonld_equivalent(first, second).map_err(abi_error)?;
         unsafe { *out_equivalent = c_int::from(equivalent) };
         Ok(())
     })
