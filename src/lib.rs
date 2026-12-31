@@ -99,6 +99,8 @@ pub mod stream;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod toml;
 mod util;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm")))]
+mod wasm_options;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
 mod wasmface;
 mod xml;

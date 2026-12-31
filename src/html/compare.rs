@@ -14,7 +14,7 @@ use crate::xml::{canonicalize as c14n_canonicalize, compare_documents, XmlCompar
 
 /// The HTML match options for a preset profile (Ruby Canon
 /// `MatchOptions::Xml` over the HTML format defaults).
-fn match_options(profile: Profile) -> XmlMatchOptions {
+pub(crate) fn match_options(profile: Profile) -> XmlMatchOptions {
     match profile {
         Profile::Default => XmlMatchOptions {
             text_content: TextBehavior::Normalize,

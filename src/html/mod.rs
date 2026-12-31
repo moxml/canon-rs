@@ -11,6 +11,8 @@
 mod compare;
 mod formatter;
 
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm")))]
+pub(crate) use compare::match_options;
 pub use compare::{compare_with, compare_with_options};
 pub use formatter::canonical_form;
 pub(crate) use formatter::{
