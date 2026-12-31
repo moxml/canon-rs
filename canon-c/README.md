@@ -130,7 +130,8 @@ example.exe
 | `canon_rdfc_diff(first, first_len, second, second_len)` | `canon_result *` | RDF dataset diff as JSON text (`equivalent`, `differences`) |
 | `canon_equivalent(format, first, first_len, second, second_len, profile, out_equivalent)` | `canon_status` | Sets `*out_equivalent` to 1 or 0 |
 | `canon_diff(format, first, first_len, second, second_len, profile)` | `canon_result *` | Structured comparison as JSON text |
-| `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML) as JSON text |
+| `canon_merge(format, base, base_len, ours, ours_len, theirs, theirs_len)` | `canon_result *` | Structural three-way merge (JSON/YAML/XML/HTML) as JSON text |
+| `canon_merge_options(format, base, base_len, ours, ours_len, theirs, theirs_len, identity_attribute)` | `canon_result *` | XML/HTML merge with an explicit element identity attribute (NULL = format default, "" = disabled) |
 | `canon_patch_generate(format, from, from_len, to, to_len)` | `canon_result *` | RFC 6902 operations (JSON/YAML) or RFC 5261 `<diff>` (XML) |
 | `canon_patch_apply(format, document, document_len, patch, patch_len)` | `canon_result *` | Apply RFC 6902 / RFC 5261 patch |
 | `canon_merge_patch(format, target, target_len, patch, patch_len)` | `canon_result *` | Apply RFC 7396 JSON Merge Patch |
@@ -179,7 +180,7 @@ N-Quads text pairs (strict N-Quads: malformed input is
     input bytes.
   - `CANON_ERROR_UNSUPPORTED` — unknown format or profile, a profile the
     format does not accept, an unsupported YAML construct, HTML patch, or
-    non-JSON/YAML merge.
+    a merge for the comparison-only `string` format.
   - `CANON_ERROR_PARSE` — malformed XML/HTML/JSON/YAML, a C14N or JCS
     refusal, duplicate JSON keys, out-of-range JCS numbers.
   - `CANON_ERROR_PATCH` — a patch operation failed (unresolved pointer,
@@ -232,8 +233,13 @@ N-Quads text pairs (strict N-Quads: malformed input is
 
 `merged` is the merged document in the format's canonical form (ours wins
 at each conflict; non-conflicting theirs changes apply). `conflicts` is in
-ascending RFC 6901 pointer order; absent values are `null`. The shapes
-match the wasm bundle's `diff` and `merge` exports (`src/wasmface.rs`).
+ascending path order; absent values are `null`. For JSON/YAML the path is
+an RFC 6901 pointer and values are JSON values; for XML/HTML it is an
+XPath/selector path (`doc/item[2]/@status`, `doc/a/text()[1]`) and the
+values are strings (attribute values, text content, serialized nodes) or
+arrays of those for sequence-overlap slices. The shapes match the wasm
+bundle's `diff` and `merge` exports (`src/wasmface.rs`, where
+`merge_options` carries the identity attribute).
 
 `canon_patch_generate` returns compact RFC 6902 JSON text for JSON and
 YAML, and an RFC 5261 `<diff>` XML document for XML. `canon_patch_apply`
@@ -289,9 +295,8 @@ release tag; the ABI version is checked at runtime with
 
 ## Scope and follow-ups
 
-- Structural three-way merge covers JSON and YAML; XML and HTML are
-  refused (`CANON_ERROR_UNSUPPORTED`) until the element/selector merge
-  lands (moxml/canon#442).
+- Structural three-way merge covers JSON, YAML, XML and HTML (the XML/HTML
+  lane lands with moxml/canon-rs#41 / moxml/canon#478).
 - The patch layer covers JSON, YAML (RFC 6902 / RFC 7396) and XML
   (RFC 5261); HTML has no patch layer.
 - `canon-c` is native-only. A WASI build and the remaining canon-rs

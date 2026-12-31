@@ -9,10 +9,11 @@ use crate::error::{Error, Result};
 use crate::format::Format;
 
 /// HTML elements where every whitespace character is significant.
-const WHITESPACE_SENSITIVE_ELEMENTS: [&str; 5] = ["pre", "code", "textarea", "script", "style"];
+pub(crate) const WHITESPACE_SENSITIVE_ELEMENTS: [&str; 5] =
+    ["pre", "code", "textarea", "script", "style"];
 
 /// Block-level elements that keep single-space separation.
-const BLOCK_ELEMENTS: &[&str] = &[
+pub(crate) const BLOCK_ELEMENTS: &[&str] = &[
     "address",
     "article",
     "aside",
@@ -62,7 +63,7 @@ const BLOCK_ELEMENTS: &[&str] = &[
 /// Returns [`Error::HtmlParse`] for an XHTML parse failure or an engine
 /// serialization failure.
 pub fn canonical_form(input: &str, format: Format) -> Result<String> {
-    let xhtml = matches!(format, Format::Html) && is_xhtml(input);
+    let xhtml = matches!(format, Format::Html) && is_xhtml_input(input);
     let doc = if xhtml {
         parse_xhtml_document(input)?
     } else {
@@ -86,7 +87,7 @@ pub fn canonical_form(input: &str, format: Format) -> Result<String> {
 
 /// Ruby `Canon::Formatters::HtmlFormatter.xhtml?`: XHTML input is
 /// treated as XML (XML parse + XML-shaped serialization).
-fn is_xhtml(input: &str) -> bool {
+pub(crate) fn is_xhtml_input(input: &str) -> bool {
     if input.contains("XHTML") || input.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") {
         return true;
     }

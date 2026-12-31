@@ -181,7 +181,7 @@ fn xml_corpus_parity_with_in_memory() {
                 panic!("{label}: one lane raised and the other did not")
             }
         }
-        if !case["canonical"].is_object() && !case.get("error").is_some() {
+        if !case["canonical"].is_object() && case.get("error").is_none() {
             let expected = case["digest"].as_str().unwrap();
             let streamed = digest_chunks(input.as_bytes(), Format::Xml, 7)
                 .unwrap_or_else(|error| panic!("{label}: streaming digest failed: {error}"));

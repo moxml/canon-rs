@@ -582,13 +582,15 @@ attempt to remove the document root.
 
 `canon_rs::merge` (re-exported as the function `canon_rs::merge(...)`)
 combines two divergent edits of a common base at the data-model level
-(moxml/canon#442). JSON and YAML are merged over the canonical data model
-— RFC 6901 JSON Pointers and canon's canonical equality per format — so
-reformatting, key reordering and other canonical-equivalent differences
-are never conflicts.
+(moxml/canon#442, moxml/canon-rs#41, moxml/canon#478). JSON and YAML are
+merged over the canonical data model — RFC 6901 JSON Pointers and canon's
+canonical equality per format — so reformatting, key reordering and other
+canonical-equivalent differences are never conflicts. XML and HTML are
+merged over the element/attribute/text tree model (the RFC 5261 patch
+model) with XPath/selector conflict paths — see below.
 
 ```rust
-use canon_rs::merge::{self, ConflictReason};
+use canon_rs::merge::{self, ConflictReason, MergeOptions};
 use canon_rs::Format;
 
 let result = merge::merge(
@@ -605,14 +607,29 @@ assert!(!result.clean);
 assert_eq!(result.conflicts[0].path, "/a");
 assert_eq!(result.conflicts[0].reason, ConflictReason::Value);
 assert_eq!(result.merged, r#"{"a":2}"#);
+
+// XML: identity-keyed elements, attribute-map merging, selector paths.
+let result = merge::merge(
+    Format::Xml,
+    r#"<doc><item xml:id="a" status="old">1</item><item xml:id="b">2</item></doc>"#,
+    r#"<doc><item xml:id="a" status="new">1</item><item xml:id="b">2</item></doc>"#,
+    r#"<doc><item xml:id="a" status="old">1</item><item xml:id="b">20</item></doc>"#,
+)?;
+assert!(result.clean);
+assert_eq!(
+    result.merged,
+    r#"<doc><item status="new" xml:id="a">1</item><item xml:id="b">20</item></doc>"#
+);
 ```
 
 `merge(format, base, ours, theirs)` returns
 `MergeResult { merged, conflicts, clean }`. `merged` is always in the
-format's canonical form (`canonical_form`: RFC 8785 JCS for JSON,
-canonical key-sorted YAML for YAML).
+format's canonical form (`canonical_form`): RFC 8785 JCS for JSON,
+canonical key-sorted YAML for YAML, C14N 1.1 with comments for XML,
+the HTML canonical form for HTML.
 
-Per RFC 6901 pointer, values compare by the format's canonical equality:
+Per RFC 6901 pointer (JSON/YAML), values compare by the format's
+canonical equality:
 
 * **Identical edits merge once** — ours and theirs agree, including
   identical additions and deletions.
@@ -645,19 +662,85 @@ Conflict resolution policy: a conflicted merge still emits a
 deterministic best-effort document — **ours wins at every conflict** (the
 `ours` value, including an `ours` deletion, is kept) and every
 non-conflicting `theirs` change is applied. Conflicts are ordered by
-ascending RFC 6901 pointer. Detection is symmetric: swapping `ours` and
-`theirs` yields the same conflict paths and reasons with the values
-swapped (and, when clean, the same merged bytes). Conflicts inside a
-sequence element carry the aligned element's position in the base
-sequence as their index token; sequence-region conflicts address the
-sequence itself.
+ascending path (RFC 6901 pointer order for JSON/YAML, selector-path order
+for XML/HTML). Detection is symmetric: swapping `ours` and `theirs`
+yields the same conflict paths and reasons with the values swapped (and,
+when clean, the same merged bytes). Conflicts inside a sequence element
+carry the aligned element's position in the base sequence as their index
+token; sequence-region conflicts address the sequence itself.
 
-Refusals: XML and HTML return `Error::UnsupportedMergeFormat` (an XML
-element/selector merge over the RFC 5261 patch model is a follow-up for
-moxml/canon#442); YAML mappings whose keys share a pointer spelling
-return `Error::PatchUnrepresentable` as in the patch layer. Keyed array
-alignment (identity-key matching) and conflict-marker output are
-follow-ups.
+#### XML and HTML merge
+
+The XML/HTML lane runs over the element tree of the RFC 5261 patch model
+(moxml/canon-rs#41):
+
+* **Inputs are canonicalized first** — C14N 1.1 with comments for XML,
+  the HTML canonical form for HTML — so reformatting, attribute order,
+  CDATA/text spelling and entity spelling differences are never changes;
+  equality compares expanded names (`{namespace-uri}local`), so
+  namespace prefix spelling never conflicts either.
+* **Attributes** merge as a map keyed by expanded name: identical edits
+  merge once, one-sided edits apply, both sides adding the same
+  attribute differently is an `add_add` conflict, modifying while the
+  other deletes is `modify_delete`, and other differing changes are a
+  `value` conflict.
+* **Element children** align by an identity attribute — `xml:id` for
+  XML, `id` for HTML, or a caller-supplied attribute through
+  `MergeOptions::identity_attribute` (`merge::merge_with_options`) — with
+  positional/canonical-subtree alignment for unkeyed nodes (including
+  text, comments and processing instructions) and keyed moves. Keyed
+  elements merge element-by-element (`add_add` for the same identity
+  added by both sides, `modify_delete` for modified-vs-deleted);
+  overlapping unkeyed edits with equal lengths recurse positionally, and
+  any other overlap is a `sequence_overlap` conflict carrying the
+  conflicting base/ours/theirs slices.
+* **Conflict paths** use the RFC 5261 selector shape rooted at the
+  document: `doc/item[2]/@status`, `doc/a/text()[1]`,
+  `doc/comment()[1]`, `processing-instruction('t')[1]`; an element added
+  by both sides carries an explicit positional predicate
+  (`doc/item[3]`). Conflict values are strings (attribute values, text
+  content, serialized nodes) or sequences of them for slice conflicts.
+* **Output** is C14N 1.1 with comments for XML (the same product
+  `patch::xml::apply` returns — comments and processing instructions
+  survive) and the HTML canonical form for HTML (`Format::Html` keeps the
+  XHTML lane for XHTML inputs).
+
+```rust
+use canon_rs::merge::{self, ConflictReason, MergeOptions};
+use canon_rs::Format;
+
+let result = merge::merge(
+    Format::Xml,
+    r#"<doc><item xml:id="a">1</item><item xml:id="b">2</item></doc>"#,
+    r#"<doc><item xml:id="b">2</item><item xml:id="a">1</item></doc>"#,
+    r#"<doc><item xml:id="a">10</item><item xml:id="b">2</item></doc>"#,
+)?;
+assert!(result.clean);
+assert_eq!(
+    result.merged,
+    r#"<doc><item xml:id="b">2</item><item xml:id="a">10</item></doc>"#
+);
+
+// A caller-supplied identity attribute.
+let options = MergeOptions::with_identity_attribute("id");
+let result = merge::merge_with_options(
+    Format::Xml,
+    r#"<doc><item id="a"/></doc>"#,
+    r#"<doc><item id="a" x="1"/></doc>"#,
+    r#"<doc><item id="a" x="2"/></doc>"#,
+    &options,
+)?;
+assert!(!result.clean);
+assert_eq!(result.conflicts[0].path, "doc/item/@x");
+assert_eq!(result.conflicts[0].reason, ConflictReason::AddAdd);
+assert_eq!(result.merged, r#"<doc><item id="a" x="1"></item></doc>"#);
+```
+
+Refusals: `Format::String` returns `Error::UnsupportedMergeFormat`
+(XML and HTML merge; JSON and YAML merge). YAML mappings whose keys share
+a pointer spelling return `Error::PatchUnrepresentable` as in the patch
+layer. Keyed array alignment for JSON/YAML arrays and conflict-marker
+rendering stay follow-ups for the Ruby wrapper.
 
 ### Deterministic CBOR (RFC 8949 Section 4.2.1)
 

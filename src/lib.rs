@@ -94,7 +94,7 @@ pub use compare::{
 pub use error::{Error, Result};
 pub use format::Format;
 pub use json::{JsonNumber, JsonValue};
-pub use merge::{merge, Conflict, ConflictReason, MergeResult};
+pub use merge::{merge, merge_with_options, Conflict, ConflictReason, MergeOptions, MergeResult};
 pub use patch::{GeneratedPatch, PatchOperation, PatchValue};
 pub use rdfc::{
     RdfcCanonicalization, RdfcDiffResult, RdfcDifference, RdfcDifferenceKind, RdfcOptions,

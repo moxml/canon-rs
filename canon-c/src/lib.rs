@@ -47,11 +47,12 @@ use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, cbor_canonical_digest as rs_cbor_digest,
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
     cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
-    jcs_canonicalize, merge::merge, patch, rdfc_canonical_digest as rs_rdfc_digest,
+    jcs_canonicalize, merge::merge, merge::merge_with_options, patch,
+    rdfc_canonical_digest as rs_rdfc_digest,
     rdfc_canonicalize as rs_rdfc_canonicalize, rdfc_diff as rs_rdfc_diff,
     rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest, ruby_canonical_form,
     CborDiffResult, ComparisonResult, DiffValue, Error, Format, JsonNumber, JsonValue, MergeResult,
-    Profile, RdfcDiffResult,
+    MergeOptions, Profile, RdfcDiffResult,
 };
 use serde_json::{json, Map, Value};
 
@@ -346,6 +347,24 @@ unsafe fn parse_profile(pointer: *const c_char) -> Result<Profile, AbiError> {
             ),
         }),
     }
+}
+
+/// Borrows an optional identity-attribute name (`NULL` = format default,
+/// empty string = identity alignment disabled).
+///
+/// # Safety
+///
+/// `pointer` must be NULL or point to a valid NUL-terminated C string.
+unsafe fn parse_identity_attribute(
+    pointer: *const c_char,
+) -> Result<Option<String>, AbiError> {
+    if pointer.is_null() {
+        return Ok(None);
+    }
+    let text = CStr::from_ptr(pointer)
+        .to_str()
+        .map_err(|_| AbiError::invalid("identity_attribute is not valid UTF-8"))?;
+    Ok(Some(text.to_string()))
 }
 
 // -- version ---------------------------------------------------------------
@@ -671,10 +690,12 @@ pub extern "C" fn canon_diff(
 // -- structural three-way merge --------------------------------------------
 
 /// Structural three-way merge of `base`, `ours` and `theirs` in `format`
-/// (JSON or YAML; XML and HTML are refused with
+/// (JSON, YAML, XML or HTML; `string` is refused with
 /// [`CanonStatus::Unsupported`]), returned as JSON text: `merged`,
 /// `clean`, and `conflicts` (each `path`, `reason`, `base`, `ours`,
-/// `theirs`; absent values are `null`).
+/// `theirs`; absent values are `null`). XML/HTML merges use the default
+/// identity attribute (`xml:id` for XML, `id` for HTML) and selector
+/// conflict paths.
 #[no_mangle]
 pub extern "C" fn canon_merge(
     format: *const c_char,
@@ -691,6 +712,37 @@ pub extern "C" fn canon_merge(
         let ours = unsafe { parse_text(ours, ours_len, "ours") }?;
         let theirs = unsafe { parse_text(theirs, theirs_len, "theirs") }?;
         let result = merge(format, base, ours, theirs).map_err(abi_error)?;
+        Ok(merge_json(&result).into_bytes())
+    })
+}
+
+/// Structural three-way merge with an explicit element identity
+/// attribute (additive over canon_merge, for XML and HTML). The
+/// arguments match canon_merge; `identity_attribute` is a NUL-terminated
+/// attribute name (`"xml:id"`, `"id"`, `"{urn:x}id"` …). NULL selects the
+/// format default (`xml:id` for XML, `id` for HTML); an empty string
+/// disables identity alignment. Ignored by JSON/YAML.
+#[no_mangle]
+pub extern "C" fn canon_merge_options(
+    format: *const c_char,
+    base: *const c_char,
+    base_len: usize,
+    ours: *const c_char,
+    ours_len: usize,
+    theirs: *const c_char,
+    theirs_len: usize,
+    identity_attribute: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let format = unsafe { parse_format(format) }?;
+        let base = unsafe { parse_text(base, base_len, "base") }?;
+        let ours = unsafe { parse_text(ours, ours_len, "ours") }?;
+        let theirs = unsafe { parse_text(theirs, theirs_len, "theirs") }?;
+        let options = MergeOptions {
+            identity_attribute: unsafe { parse_identity_attribute(identity_attribute) }?,
+        };
+        let result =
+            merge_with_options(format, base, ours, theirs, &options).map_err(abi_error)?;
         Ok(merge_json(&result).into_bytes())
     })
 }

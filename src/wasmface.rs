@@ -529,13 +529,67 @@ fn patch_value_json(value: &crate::PatchValue) -> serde_json::Value {
     }
 }
 
-/// Structurally merge `base`, `ours` and `theirs` in `format` (JSON or
-/// YAML; YAML is refused in the wasm bundle) and return the result as
-/// JSON text: `merged`, `clean`, and `conflicts` (each `path`,
-/// `reason`, `base`, `ours`, `theirs`; absent values are `null`).
+/// Structurally merge `base`, `ours` and `theirs` in `format` (JSON,
+/// YAML — refused in the wasm bundle — XML or HTML) and return the
+/// result as JSON text: `merged`, `clean`, and `conflicts` (each
+/// `path`, `reason`, `base`, `ours`, `theirs`; absent values are
+/// `null`). XML/HTML use the default identity attribute (`xml:id` for
+/// XML, `id` for HTML).
 #[wasm_bindgen]
 pub fn merge(format: &str, base: &str, ours: &str, theirs: &str) -> Result<String, JsError> {
-    let result = crate::merge::merge(format_from(format)?, base, ours, theirs).map_err(js_err)?;
+    merge_result_json(
+        format_from(format)?,
+        base,
+        ours,
+        theirs,
+        &crate::MergeOptions::default(),
+    )
+}
+
+/// Structurally merge with a JSON options object: `identity_attribute`
+/// (string; `null` or absent selects the format default `xml:id`/`id`,
+/// `""` disables identity alignment). Returns the same JSON shape as
+/// `merge`.
+#[wasm_bindgen]
+pub fn merge_options(
+    format: &str,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    options_json: &str,
+) -> Result<String, JsError> {
+    let format = format_from(format)?;
+    let options = merge_options_from_json(options_json)?;
+    merge_result_json(format, base, ours, theirs, &options)
+}
+
+fn merge_options_from_json(options_json: &str) -> Result<crate::MergeOptions, JsError> {
+    let mut options = crate::MergeOptions::default();
+    if options_json.trim().is_empty() {
+        return Ok(options);
+    }
+    let value: serde_json::Value = serde_json::from_str(options_json)
+        .map_err(|error| JsError::new(&format!("invalid merge options JSON: {error}")))?;
+    let Some(object) = value.as_object() else {
+        return Err(JsError::new("merge options must be a JSON object"));
+    };
+    match object.get("identity_attribute") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(name)) => options.identity_attribute = Some(name.clone()),
+        Some(_) => return Err(JsError::new("identity_attribute must be a string or null")),
+    }
+    Ok(options)
+}
+
+fn merge_result_json(
+    format: Format,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    options: &crate::MergeOptions,
+) -> Result<String, JsError> {
+    let result =
+        crate::merge::merge_with_options(format, base, ours, theirs, options).map_err(js_err)?;
     let conflicts: Vec<serde_json::Value> = result
         .conflicts
         .iter()

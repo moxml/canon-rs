@@ -88,7 +88,7 @@
  *                              non-UTF-8 input
  * CANON_ERROR_UNSUPPORTED      unsupported format, profile, patch format
  *                              (HTML has no patch layer) or merge format
- *                              (only JSON and YAML merge)
+ *                              (string is comparison-only)
  * CANON_ERROR_PARSE            malformed XML/HTML/JSON/YAML/CBOR/N-Quads, a
  *                              C14N or JCS refusal, an unsupported YAML
  *                              construct, a CBOR duplicate map key, an
@@ -118,11 +118,16 @@
  *   {
  *     "clean": bool,
  *     "conflicts": [ { "base": <value|null>, "ours": <value|null>,
- *                      "path": "/pointer", "reason": "value|add_add|
- *                      modify_delete|sequence_overlap",
+ *                      "path": "/pointer or selector", "reason": "value|
+ *                      add_add|modify_delete|sequence_overlap",
  *                      "theirs": <value|null> } ],
  *     "merged": "<merged document in canonical form>"
  *   }
+ * For JSON/YAML the conflict path is an RFC 6901 pointer and the values
+ * are JSON values; for XML/HTML the path is an XPath/selector
+ * (doc/item[2]/@status, doc/a/text()[1]) and the values are strings
+ * (attribute values, text content, serialized nodes) or arrays of those
+ * for sequence-overlap slices.
  *
  * canon_patch_generate returns RFC 6902 operations as compact JSON text
  * for JSON/YAML, or an RFC 5261 <diff> document for XML. canon_patch_apply
@@ -303,9 +308,11 @@ CANON_API canon_result *canon_diff(const char *format,
 
 /* -- structural three-way merge ------------------------------------------ */
 
-/* Three-way merge of base, ours and theirs in format (JSON or YAML; other
- * formats return CANON_ERROR_UNSUPPORTED). Returns JSON text: merged
- * (canonical form, ours wins at conflicts), clean, conflicts. */
+/* Three-way merge of base, ours and theirs in format (JSON, YAML, XML or
+ * HTML; other formats return CANON_ERROR_UNSUPPORTED). XML and HTML
+ * align elements by the default identity attribute (xml:id / id) and
+ * report selector conflict paths. Returns JSON text: merged (canonical
+ * form, ours wins at conflicts), clean, conflicts. */
 CANON_API canon_result *canon_merge(const char *format,
                                     const char *base,
                                     size_t base_len,
@@ -313,6 +320,20 @@ CANON_API canon_result *canon_merge(const char *format,
                                     size_t ours_len,
                                     const char *theirs,
                                     size_t theirs_len);
+
+/* Three-way merge with an explicit XML/HTML element identity attribute
+ * (additive over canon_merge). identity_attribute is a NUL-terminated
+ * attribute name ("xml:id", "id", "{urn:x}id"); NULL selects the format
+ * default (xml:id for XML, id for HTML); an empty string disables
+ * identity alignment. Ignored by JSON/YAML. */
+CANON_API canon_result *canon_merge_options(const char *format,
+                                            const char *base,
+                                            size_t base_len,
+                                            const char *ours,
+                                            size_t ours_len,
+                                            const char *theirs,
+                                            size_t theirs_len,
+                                            const char *identity_attribute);
 
 /* -- patch --------------------------------------------------------------- */
 

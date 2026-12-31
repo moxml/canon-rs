@@ -10,7 +10,8 @@ use canon::{
     canon_abi_version, canon_canonical_bytes, canon_canonical_digest, canon_canonical_form,
     canon_cbor_canonical_digest, canon_cbor_canonical_form, canon_cbor_diff, canon_cbor_equivalent,
     canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_last_error, canon_merge,
-    canon_merge_generate, canon_merge_patch, canon_patch_apply, canon_patch_generate,
+    canon_merge_generate, canon_merge_options, canon_merge_patch, canon_patch_apply,
+    canon_patch_generate,
     canon_result_data, canon_result_free, canon_result_len, canon_result_status,
     canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff,
     canon_rdfc_equivalent, canon_ruby_canonical_digest, canon_ruby_canonical_form,
@@ -276,6 +277,112 @@ fn merge_json_shape() {
 }
 
 #[test]
+fn merge_xml_and_html_shape() {
+    let format = cstr("xml");
+    let base = "<doc><item xml:id=\"a\" status=\"old\">1</item><item xml:id=\"b\">2</item></doc>";
+    let ours = "<doc><item xml:id=\"a\" status=\"new\">1</item><item xml:id=\"b\">2</item></doc>";
+    let theirs = "<doc><item xml:id=\"a\" status=\"old\">1</item><item xml:id=\"b\">20</item></doc>";
+    let result = canon_merge(
+        format.as_ptr(),
+        ptr_of(base),
+        base.len(),
+        ptr_of(ours),
+        ours.len(),
+        ptr_of(theirs),
+        theirs.len(),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&result_text(result)).expect("xml merge is JSON");
+    assert_eq!(value["clean"], true);
+    assert_eq!(
+        value["merged"],
+        "<doc><item status=\"new\" xml:id=\"a\">1</item><item xml:id=\"b\">20</item></doc>"
+    );
+    assert_eq!(value["conflicts"], serde_json::json!([]));
+
+    let base = "<doc><a x=\"1\"/></doc>";
+    let ours = "<doc><a x=\"2\"/></doc>";
+    let theirs = "<doc><a x=\"3\"/></doc>";
+    let result = canon_merge(
+        format.as_ptr(),
+        ptr_of(base),
+        base.len(),
+        ptr_of(ours),
+        ours.len(),
+        ptr_of(theirs),
+        theirs.len(),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&result_text(result)).expect("xml merge is JSON");
+    assert_eq!(value["clean"], false);
+    assert_eq!(value["merged"], "<doc><a x=\"2\"></a></doc>");
+    assert_eq!(value["conflicts"][0]["path"], "doc/a/@x");
+    assert_eq!(value["conflicts"][0]["reason"], "value");
+    assert_eq!(value["conflicts"][0]["base"], "1");
+    assert_eq!(value["conflicts"][0]["ours"], "2");
+    assert_eq!(value["conflicts"][0]["theirs"], "3");
+
+    // canon_merge_options: caller-supplied identity attribute.
+    let id_base = "<doc><item id=\"a\">1</item><item id=\"b\">2</item></doc>";
+    let id_ours = "<doc><item id=\"b\">2</item><item id=\"a\">1</item></doc>";
+    let id_theirs = "<doc><item id=\"a\">10</item><item id=\"b\">2</item></doc>";
+    let identity = cstr("id");
+    let result = canon_merge_options(
+        format.as_ptr(),
+        ptr_of(id_base),
+        id_base.len(),
+        ptr_of(id_ours),
+        id_ours.len(),
+        ptr_of(id_theirs),
+        id_theirs.len(),
+        identity.as_ptr(),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&result_text(result)).expect("xml merge options is JSON");
+    assert_eq!(value["clean"], true);
+    assert_eq!(
+        value["merged"],
+        "<doc><item id=\"b\">2</item><item id=\"a\">10</item></doc>"
+    );
+
+    // NULL identity_attribute selects the format default.
+    let result = canon_merge_options(
+        format.as_ptr(),
+        ptr_of(base),
+        base.len(),
+        ptr_of(ours),
+        ours.len(),
+        ptr_of(theirs),
+        theirs.len(),
+        ptr::null(),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&result_text(result)).expect("xml merge options is JSON");
+    assert_eq!(value["clean"], false);
+
+    // HTML.
+    let html = cstr("html");
+    let base = "<div><p id=\"a\">one</p><p id=\"b\">two</p></div>";
+    let ours = "<div><p id=\"a\">one</p><p id=\"b\">TWO</p></div>";
+    let theirs = "<div><p id=\"a\" class=\"x\">one</p><p id=\"b\">two</p></div>";
+    let result = canon_merge(
+        html.as_ptr(),
+        ptr_of(base),
+        base.len(),
+        ptr_of(ours),
+        ours.len(),
+        ptr_of(theirs),
+        theirs.len(),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&result_text(result)).expect("html merge is JSON");
+    assert_eq!(value["clean"], true);
+    let merged = value["merged"].as_str().expect("merged HTML is a string");
+    assert!(merged.contains("class=\"x\""), "{merged}");
+    assert!(merged.contains("TWO"), "{merged}");
+}
+
+#[test]
 fn patch_and_merge_patch_surface() {
     let json = cstr("json");
     let from = "{\"a\":1,\"b\":2}";
@@ -420,14 +527,15 @@ fn error_statuses_and_messages() {
     );
     assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
 
+    let string = cstr("string");
     let result = canon_merge(
-        xml.as_ptr(),
-        ptr_of("<r/>"),
-        4,
-        ptr_of("<r/>"),
-        4,
-        ptr_of("<r/>"),
-        4,
+        string.as_ptr(),
+        ptr_of("a"),
+        1,
+        ptr_of("b"),
+        1,
+        ptr_of("c"),
+        1,
     );
     assert_eq!(result_error(result).0, CanonStatus::Unsupported);
 
