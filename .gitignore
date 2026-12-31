@@ -9,3 +9,4 @@ pkg/
 # untracked tree as dirty, and ignored paths stay out of the crate.
 /engine-leptris/
 /engine-yeptris/
+/engine-teptris/
