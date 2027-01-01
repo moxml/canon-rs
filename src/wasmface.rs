@@ -849,3 +849,1009 @@ pub fn jsonld_canonical_digest(input: &str) -> Result<String, JsError> {
 pub fn jsonld_equivalent(first: &str, second: &str) -> Result<bool, JsError> {
     rs_jsonld_equivalent(first, second).map_err(js_err)
 }
+
+// -- wave-2 signing preimages: COSE, SCITT, C2PA (#64) ---------------------
+
+use std::collections::BTreeMap;
+
+use crate::agent_payload::{agent_card, jws, pq_delegation, signed_receipt};
+use crate::cbor::{self as rs_cbor, CborValue};
+use crate::cose::{c2pa as rs_c2pa, scitt as rs_scitt, sign1 as rs_sign1};
+use crate::data_integrity::{self as rs_data_integrity, DataIntegrityOptions};
+use crate::signing::{Backend, TestBackend};
+use crate::util::hex_encode;
+
+static WASM_TEST_BACKEND: TestBackend = TestBackend;
+
+fn wasm_backend(name: &str) -> Result<&'static dyn Backend, JsError> {
+    match name {
+        "" | "test" => Ok(&WASM_TEST_BACKEND),
+        other => Err(JsError::new(&format!(
+            "unsupported signature backend '{other}' (available: test)"
+        ))),
+    }
+}
+
+fn wasm_cbor_map_or_empty(bytes: &[u8], label: &str) -> Result<CborValue, JsError> {
+    if bytes.is_empty() {
+        return Ok(CborValue::map(Vec::new()));
+    }
+    let parsed =
+        rs_cbor::parse(bytes).map_err(|error| JsError::new(&format!("{label}: {error}")))?;
+    if !matches!(parsed, CborValue::Map(_)) {
+        return Err(JsError::new(&format!("{label} must be a CBOR map")));
+    }
+    Ok(parsed)
+}
+
+fn wasm_cbor_map_required(bytes: &[u8], label: &str) -> Result<CborValue, JsError> {
+    if bytes.is_empty() {
+        return Err(JsError::new(&format!("{label} must be a CBOR map")));
+    }
+    wasm_cbor_map_or_empty(bytes, label)
+}
+
+fn wasm_cbor_map_optional(bytes: &[u8], label: &str) -> Result<Option<CborValue>, JsError> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(wasm_cbor_map_required(bytes, label)?))
+}
+
+fn wasm_path_hex(entries: &[String]) -> Result<Vec<Vec<u8>>, JsError> {
+    entries
+        .iter()
+        .map(|entry| {
+            crate::data_integrity::multibase::decode_hex(entry)
+                .map_err(|error| JsError::new(&format!("invalid path hex: {error}")))
+        })
+        .collect()
+}
+
+fn wasm_verify_params<'a>(
+    public_key: &'a [u8],
+    external_aad: &'a [u8],
+    payload: Option<&'a [u8]>,
+) -> rs_sign1::VerifyParams<'a> {
+    rs_sign1::VerifyParams {
+        public_key: if public_key.is_empty() {
+            None
+        } else {
+            Some(public_key)
+        },
+        key_resolver: None,
+        payload,
+        external_aad,
+        expected_alg: None,
+    }
+}
+
+fn wasm_verification_json(result: &rs_sign1::VerificationResult) -> String {
+    serde_json::json!({
+        "valid": result.valid,
+        "reason": result.reason,
+    })
+    .to_string()
+}
+
+fn wasm_claim_verification_json(result: &rs_c2pa::ClaimVerificationResult) -> String {
+    serde_json::json!({
+        "valid": result.valid,
+        "reason": result.reason,
+    })
+    .to_string()
+}
+
+/// RFC 9052 Section 4.4 `Sig_structure` bytes (deterministic CBOR) for a
+/// payload, exact protected-header bytes and external AAD.
+#[wasm_bindgen]
+pub fn cose_sig_structure(
+    payload: &[u8],
+    protected_header_bytes: &[u8],
+    external_aad: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    rs_sign1::sig_structure(payload, protected_header_bytes, external_aad).map_err(js_err)
+}
+
+/// Serializes a CBOR header map deterministically for a COSE protected
+/// header (an empty map serializes to zero bytes).
+#[wasm_bindgen]
+pub fn cose_protected_header_encode(header_cbor: &[u8]) -> Result<Vec<u8>, JsError> {
+    let header = wasm_cbor_map_or_empty(header_cbor, "protected header")?;
+    rs_sign1::encode_protected_header(&header).map_err(js_err)
+}
+
+/// Builds and signs a COSE_Sign1 message through the pluggable test
+/// backend (no cryptography; structure/tamper testing only).
+#[wasm_bindgen]
+pub fn cose_sign1_create(
+    payload: &[u8],
+    protected_header_cbor: &[u8],
+    private_key: &[u8],
+    unprotected_header_cbor: &[u8],
+    external_aad: &[u8],
+    detached: bool,
+    tagged: bool,
+    backend: &str,
+) -> Result<Vec<u8>, JsError> {
+    let backend = wasm_backend(backend)?;
+    let protected = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let unprotected = wasm_cbor_map_or_empty(unprotected_header_cbor, "unprotected header")?;
+    let params = rs_sign1::Sign1Params::new(payload, &protected, private_key)
+        .unprotected_header(&unprotected)
+        .external_aad(external_aad)
+        .detached(detached)
+        .tagged(tagged);
+    rs_sign1::create(&params, backend).map_err(js_err)
+}
+
+/// Verifies a COSE_Sign1 message (attached payload) and returns JSON
+/// `{valid, reason}`.
+#[wasm_bindgen]
+pub fn cose_sign1_verify(
+    message: &[u8],
+    public_key: &[u8],
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let params = wasm_verify_params(public_key, external_aad, None);
+    let result = rs_sign1::verify(message, &params, backend);
+    Ok(wasm_verification_json(&result))
+}
+
+/// Verifies a detached COSE_Sign1 message with the supplied payload.
+#[wasm_bindgen]
+pub fn cose_sign1_verify_detached(
+    message: &[u8],
+    public_key: &[u8],
+    payload: &[u8],
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let params = wasm_verify_params(public_key, external_aad, Some(payload));
+    let result = rs_sign1::verify(message, &params, backend);
+    Ok(wasm_verification_json(&result))
+}
+
+/// Deterministic CBOR of a C2PA claim map (RFC 8949 Section 4.2.1).
+#[wasm_bindgen]
+pub fn c2pa_claim_cbor(claim_cbor: &[u8]) -> Result<Vec<u8>, JsError> {
+    let claim = wasm_cbor_map_required(claim_cbor, "claim")?;
+    rs_c2pa::claim_cbor(&claim).map_err(js_err)
+}
+
+/// Lowercase SHA-256 hex digest of the deterministic C2PA claim CBOR.
+#[wasm_bindgen]
+pub fn c2pa_claim_digest(claim_cbor: &[u8]) -> Result<String, JsError> {
+    let claim = wasm_cbor_map_required(claim_cbor, "claim")?;
+    rs_c2pa::claim_digest(&claim).map_err(js_err)
+}
+
+/// The C2PA `Sig_structure` preimage bytes.
+#[wasm_bindgen]
+pub fn c2pa_sig_structure(
+    claim_cbor: &[u8],
+    protected_header_cbor: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let claim = wasm_cbor_map_required(claim_cbor, "claim")?;
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    rs_c2pa::sig_structure(&claim, &header).map_err(js_err)
+}
+
+/// Signs a C2PA claim as a detached COSE_Sign1_Tagged through the
+/// pluggable test backend.
+#[wasm_bindgen]
+pub fn c2pa_sign_claim(
+    claim_cbor: &[u8],
+    protected_header_cbor: &[u8],
+    private_key: &[u8],
+    unprotected_header_cbor: &[u8],
+    backend: &str,
+) -> Result<Vec<u8>, JsError> {
+    let backend = wasm_backend(backend)?;
+    let claim = wasm_cbor_map_required(claim_cbor, "claim")?;
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let unprotected = wasm_cbor_map_or_empty(unprotected_header_cbor, "unprotected header")?;
+    rs_c2pa::sign_claim(&claim, &header, private_key, Some(&unprotected), backend).map_err(js_err)
+}
+
+/// Verifies a C2PA claim signature and returns JSON `{valid, reason}`.
+#[wasm_bindgen]
+pub fn c2pa_verify_claim(
+    claim_cbor: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let claim = wasm_cbor_map_required(claim_cbor, "claim")?;
+    let params = wasm_verify_params(public_key, &[], None);
+    let result = rs_c2pa::verify_claim(&claim, signature, &params, backend);
+    Ok(wasm_claim_verification_json(&result))
+}
+
+/// RFC 9162 inclusion proof content CBOR: `[tree_size, leaf_index,
+/// [hash, ...]]` with the path entries given as hex strings.
+#[wasm_bindgen]
+pub fn scitt_inclusion_proof_content(
+    tree_size: u32,
+    leaf_index: u32,
+    inclusion_path_hex: Vec<String>,
+) -> Result<Vec<u8>, JsError> {
+    let path = wasm_path_hex(&inclusion_path_hex)?;
+    rs_scitt::inclusion_proof_content(u64::from(tree_size), u64::from(leaf_index), &path)
+        .map_err(js_err)
+}
+
+/// RFC 9162 consistency proof content CBOR: `[tree_size_1, tree_size_2,
+/// [hash, ...]]` with the path entries given as hex strings.
+#[wasm_bindgen]
+pub fn scitt_consistency_proof_content(
+    tree_size_1: u32,
+    tree_size_2: u32,
+    consistency_path_hex: Vec<String>,
+) -> Result<Vec<u8>, JsError> {
+    let path = wasm_path_hex(&consistency_path_hex)?;
+    rs_scitt::consistency_proof_content(u64::from(tree_size_1), u64::from(tree_size_2), &path)
+        .map_err(js_err)
+}
+
+/// The deterministic `Sig_structure` preimage bytes of a SCITT Signed
+/// Statement.
+#[wasm_bindgen]
+pub fn scitt_signed_statement_sig_structure(
+    payload: &[u8],
+    issuer: &str,
+    subject: &str,
+    protected_header_cbor: &[u8],
+    cwt_claims_cbor: &[u8],
+    external_aad: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let claims = wasm_cbor_map_optional(cwt_claims_cbor, "cwt_claims")?;
+    let mut params = rs_scitt::StatementParams::new(payload, issuer, subject, &header)
+        .external_aad(external_aad);
+    if let Some(claims) = &claims {
+        params = params.cwt_claims(claims);
+    }
+    rs_scitt::signed_statement_sig_structure(&params).map_err(js_err)
+}
+
+/// Builds and signs a SCITT Signed Statement (`COSE_Sign1_Tagged`)
+/// through the pluggable test backend.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn scitt_signed_statement(
+    payload: &[u8],
+    issuer: &str,
+    subject: &str,
+    protected_header_cbor: &[u8],
+    private_key: &[u8],
+    cwt_claims_cbor: &[u8],
+    detached: bool,
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<Vec<u8>, JsError> {
+    let backend = wasm_backend(backend)?;
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let claims = wasm_cbor_map_optional(cwt_claims_cbor, "cwt_claims")?;
+    let mut params = rs_scitt::StatementParams::new(payload, issuer, subject, &header)
+        .detached(detached)
+        .external_aad(external_aad);
+    if let Some(claims) = &claims {
+        params = params.cwt_claims(claims);
+    }
+    rs_scitt::signed_statement(&params, private_key, backend).map_err(js_err)
+}
+
+/// Verifies a SCITT Signed Statement (attached payload) and returns JSON
+/// `{valid, reason}`.
+#[wasm_bindgen]
+pub fn scitt_verify_signed_statement(
+    message: &[u8],
+    public_key: &[u8],
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let params = wasm_verify_params(public_key, external_aad, None);
+    let result = rs_scitt::verify_signed_statement_bytes(message, &params, backend);
+    Ok(wasm_verification_json(&result))
+}
+
+/// Verifies a detached SCITT Signed Statement with the supplied payload.
+#[wasm_bindgen]
+pub fn scitt_verify_signed_statement_detached(
+    message: &[u8],
+    public_key: &[u8],
+    payload: &[u8],
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let params = wasm_verify_params(public_key, external_aad, Some(payload));
+    let result = rs_scitt::verify_signed_statement_bytes(message, &params, backend);
+    Ok(wasm_verification_json(&result))
+}
+
+/// The deterministic `Sig_structure` preimage bytes of an RFC 9162
+/// inclusion receipt.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn scitt_inclusion_receipt_sig_structure(
+    root: &[u8],
+    issuer: &str,
+    subject: &str,
+    protected_header_cbor: &[u8],
+    tree_size: u32,
+    leaf_index: u32,
+    inclusion_path_hex: Vec<String>,
+    cwt_claims_cbor: &[u8],
+    external_aad: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let claims = wasm_cbor_map_optional(cwt_claims_cbor, "cwt_claims")?;
+    let path = wasm_path_hex(&inclusion_path_hex)?;
+    let mut params = rs_scitt::InclusionReceiptParams::new(
+        root,
+        issuer,
+        subject,
+        &header,
+        u64::from(tree_size),
+        u64::from(leaf_index),
+        &path,
+    )
+    .external_aad(external_aad);
+    if let Some(claims) = &claims {
+        params = params.cwt_claims(claims);
+    }
+    rs_scitt::inclusion_receipt_sig_structure(&params).map_err(js_err)
+}
+
+/// The deterministic `Sig_structure` preimage bytes of an RFC 9162
+/// consistency receipt.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn scitt_consistency_receipt_sig_structure(
+    newer_root: &[u8],
+    issuer: &str,
+    subject: &str,
+    protected_header_cbor: &[u8],
+    tree_size_1: u32,
+    tree_size_2: u32,
+    consistency_path_hex: Vec<String>,
+    cwt_claims_cbor: &[u8],
+    external_aad: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let claims = wasm_cbor_map_optional(cwt_claims_cbor, "cwt_claims")?;
+    let path = wasm_path_hex(&consistency_path_hex)?;
+    let mut params = rs_scitt::ConsistencyReceiptParams::new(
+        newer_root,
+        issuer,
+        subject,
+        &header,
+        u64::from(tree_size_1),
+        u64::from(tree_size_2),
+        &path,
+    )
+    .external_aad(external_aad);
+    if let Some(claims) = &claims {
+        params = params.cwt_claims(claims);
+    }
+    rs_scitt::consistency_receipt_sig_structure(&params).map_err(js_err)
+}
+
+/// Builds and signs an RFC 9162 inclusion receipt through the pluggable
+/// test backend.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn scitt_inclusion_receipt(
+    root: &[u8],
+    issuer: &str,
+    subject: &str,
+    protected_header_cbor: &[u8],
+    private_key: &[u8],
+    tree_size: u32,
+    leaf_index: u32,
+    inclusion_path_hex: Vec<String>,
+    cwt_claims_cbor: &[u8],
+    detached: bool,
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<Vec<u8>, JsError> {
+    let backend = wasm_backend(backend)?;
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let claims = wasm_cbor_map_optional(cwt_claims_cbor, "cwt_claims")?;
+    let path = wasm_path_hex(&inclusion_path_hex)?;
+    let mut params = rs_scitt::InclusionReceiptParams::new(
+        root,
+        issuer,
+        subject,
+        &header,
+        u64::from(tree_size),
+        u64::from(leaf_index),
+        &path,
+    )
+    .detached(detached)
+    .external_aad(external_aad);
+    if let Some(claims) = &claims {
+        params = params.cwt_claims(claims);
+    }
+    rs_scitt::inclusion_receipt(&params, private_key, backend).map_err(js_err)
+}
+
+/// Builds and signs an RFC 9162 consistency receipt through the
+/// pluggable test backend.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn scitt_consistency_receipt(
+    newer_root: &[u8],
+    issuer: &str,
+    subject: &str,
+    protected_header_cbor: &[u8],
+    private_key: &[u8],
+    tree_size_1: u32,
+    tree_size_2: u32,
+    consistency_path_hex: Vec<String>,
+    cwt_claims_cbor: &[u8],
+    detached: bool,
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<Vec<u8>, JsError> {
+    let backend = wasm_backend(backend)?;
+    let header = wasm_cbor_map_or_empty(protected_header_cbor, "protected header")?;
+    let claims = wasm_cbor_map_optional(cwt_claims_cbor, "cwt_claims")?;
+    let path = wasm_path_hex(&consistency_path_hex)?;
+    let mut params = rs_scitt::ConsistencyReceiptParams::new(
+        newer_root,
+        issuer,
+        subject,
+        &header,
+        u64::from(tree_size_1),
+        u64::from(tree_size_2),
+        &path,
+    )
+    .detached(detached)
+    .external_aad(external_aad);
+    if let Some(claims) = &claims {
+        params = params.cwt_claims(claims);
+    }
+    rs_scitt::consistency_receipt(&params, private_key, backend).map_err(js_err)
+}
+
+/// Verifies a SCITT or COSE receipt (attached payload) and returns JSON
+/// `{valid, reason}`.
+#[wasm_bindgen]
+pub fn scitt_verify_receipt(
+    receipt: &[u8],
+    public_key: &[u8],
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let params = wasm_verify_params(public_key, external_aad, None);
+    let result = rs_scitt::verify_receipt(receipt, &params, backend);
+    Ok(wasm_verification_json(&result))
+}
+
+/// Verifies a detached SCITT or COSE receipt against the Merkle root.
+#[wasm_bindgen]
+pub fn scitt_verify_receipt_detached(
+    receipt: &[u8],
+    public_key: &[u8],
+    root: &[u8],
+    external_aad: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let params = wasm_verify_params(public_key, external_aad, Some(root));
+    let result = rs_scitt::verify_receipt(receipt, &params, backend);
+    Ok(wasm_verification_json(&result))
+}
+
+// -- wave-2 signing preimages: Data Integrity (#65) ------------------------
+
+fn wasm_contexts(contexts_json: &str) -> Result<BTreeMap<String, String>, JsError> {
+    if contexts_json.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let value: serde_json::Value = serde_json::from_str(contexts_json)
+        .map_err(|error| JsError::new(&format!("invalid contexts JSON: {error}")))?;
+    let Some(map) = value.as_object() else {
+        return Err(JsError::new("contexts must be a JSON object"));
+    };
+    let mut contexts = BTreeMap::new();
+    for (url, document) in map {
+        let text = match document {
+            serde_json::Value::String(text) => text.clone(),
+            other => serde_json::to_string(other)
+                .map_err(|error| JsError::new(&format!("invalid context for {url}: {error}")))?,
+        };
+        contexts.insert(url.clone(), text);
+    }
+    Ok(contexts)
+}
+
+fn wasm_data_integrity_options(
+    cryptosuite: &str,
+    contexts_json: &str,
+) -> Result<DataIntegrityOptions, JsError> {
+    let mut options = DataIntegrityOptions::with_contexts(wasm_contexts(contexts_json)?);
+    if !cryptosuite.is_empty() {
+        options.cryptosuite = Some(cryptosuite.to_string());
+    }
+    Ok(options)
+}
+
+fn wasm_json_value_to_serde(value: &crate::JsonValue) -> Result<serde_json::Value, JsError> {
+    serde_json::from_str(&crate::jcs_serialize(value).map_err(js_err)?)
+        .map_err(|error| JsError::new(&format!("cannot convert JSON value: {error}")))
+}
+
+/// Canonical Data Integrity proof configuration (JCS text or canonical
+/// N-Quads).
+#[wasm_bindgen]
+pub fn data_integrity_proof_configuration(
+    document: &str,
+    proof_options: &str,
+    cryptosuite: &str,
+    contexts_json: &str,
+) -> Result<String, JsError> {
+    let options = wasm_data_integrity_options(cryptosuite, contexts_json)?;
+    rs_data_integrity::proof_configuration(document, proof_options, &options).map_err(js_err)
+}
+
+/// Canonical transformed unsecured document (JCS text or canonical
+/// N-Quads).
+#[wasm_bindgen]
+pub fn data_integrity_transformed_document(
+    document: &str,
+    cryptosuite: &str,
+    contexts_json: &str,
+) -> Result<String, JsError> {
+    let options = wasm_data_integrity_options("", contexts_json)?;
+    rs_data_integrity::transformed_document(document, cryptosuite, &options).map_err(js_err)
+}
+
+/// The binary Data Integrity signing preimage (`proofConfigHash ||
+/// transformedDocumentHash`).
+#[wasm_bindgen]
+pub fn data_integrity_hash_data(
+    document: &str,
+    proof_options: &str,
+    cryptosuite: &str,
+    contexts_json: &str,
+) -> Result<Vec<u8>, JsError> {
+    let options = wasm_data_integrity_options(cryptosuite, contexts_json)?;
+    rs_data_integrity::hash_data(document, proof_options, &options).map_err(js_err)
+}
+
+/// Lowercase hex of the Data Integrity signing preimage.
+#[wasm_bindgen]
+pub fn data_integrity_hash_data_hex(
+    document: &str,
+    proof_options: &str,
+    cryptosuite: &str,
+    contexts_json: &str,
+) -> Result<String, JsError> {
+    let options = wasm_data_integrity_options(cryptosuite, contexts_json)?;
+    rs_data_integrity::hash_data_hex(document, proof_options, &options).map_err(js_err)
+}
+
+/// Creates a Data Integrity proof through the pluggable test backend and
+/// returns the proof JSON object.
+#[wasm_bindgen]
+pub fn data_integrity_create_proof(
+    document: &str,
+    proof_options: &str,
+    private_key: &[u8],
+    cryptosuite: &str,
+    contexts_json: &str,
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let options = wasm_data_integrity_options(cryptosuite, contexts_json)?;
+    let proof =
+        rs_data_integrity::create_proof(document, proof_options, private_key, backend, &options)
+            .map_err(js_err)?;
+    crate::jcs_serialize(&proof).map_err(js_err)
+}
+
+/// Verifies a Data Integrity proof and returns a JSON object with
+/// `verified`, `cryptosuite`, `reason`, the preimage hex values and the
+/// canonical artifacts. An empty `public_key` resolves the `did:key`
+/// Multikey verificationMethod instead.
+#[wasm_bindgen]
+pub fn data_integrity_verify_proof(
+    document: &str,
+    public_key: &[u8],
+    contexts_json: &str,
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let options = wasm_data_integrity_options("", contexts_json)?;
+    let public_key = if public_key.is_empty() {
+        None
+    } else {
+        Some(public_key)
+    };
+    let result = rs_data_integrity::verify_proof(document, public_key, None, backend, &options)
+        .map_err(js_err)?;
+    let verified_document = match &result.verified_document {
+        Some(document) => wasm_json_value_to_serde(document)?,
+        None => serde_json::Value::Null,
+    };
+    Ok(serde_json::json!({
+        "verified": result.verified,
+        "cryptosuite": result.cryptosuite,
+        "reason": result.reason,
+        "proof_configuration": result.proof_configuration,
+        "transformed_document": result.transformed_document,
+        "hash_data_hex": result.hash_data.as_ref().map(|bytes| hex_encode(bytes)),
+        "proof_bytes_hex": result.proof_bytes.as_ref().map(|bytes| hex_encode(bytes)),
+        "verified_document": verified_document,
+    })
+    .to_string())
+}
+
+// -- wave-2 signing preimages: JWS / A2A / PQ delegation (#66) -------------
+
+/// Encodes a JWS protected header JSON object as
+/// `base64url(JCS(header))`.
+#[wasm_bindgen]
+pub fn jws_encode_protected_header(header_json: &str) -> Result<String, JsError> {
+    jws::encode_protected_header(header_json).map_err(js_err)
+}
+
+/// Decodes a base64url protected header into its canonical JSON text.
+#[wasm_bindgen]
+pub fn jws_decode_protected_header(encoded: &str) -> Result<String, JsError> {
+    let header = jws::decode_protected_header(encoded).map_err(js_err)?;
+    crate::jcs_serialize(&header).map_err(js_err)
+}
+
+/// RFC 7515 Section 5.1 signing input over a JCS header and JSON
+/// payload.
+#[wasm_bindgen]
+pub fn jws_signing_input(header_json: &str, payload_json: &str) -> Result<String, JsError> {
+    jws::compact_signing_input(header_json, payload_json).map_err(js_err)
+}
+
+/// RFC 7515 Section 5.1 signing input over a JCS header and raw payload
+/// octets.
+#[wasm_bindgen]
+pub fn jws_signing_input_bytes(header_json: &str, payload: &[u8]) -> Result<String, JsError> {
+    jws::compact_signing_input_bytes(header_json, payload).map_err(js_err)
+}
+
+/// Signs a JWS over a JSON payload through the pluggable test backend
+/// and returns the `{protected, signature}` JSON object.
+#[wasm_bindgen]
+pub fn jws_sign(
+    header_json: &str,
+    payload_json: &str,
+    private_key: &[u8],
+    backend: &str,
+    alg: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let expected_alg = if alg.is_empty() { None } else { Some(alg) };
+    let signed = jws::sign(
+        header_json,
+        payload_json,
+        private_key,
+        backend,
+        expected_alg,
+    )
+    .map_err(js_err)?;
+    signed.to_json().map_err(js_err)
+}
+
+/// Signs a JWS over raw payload octets through the pluggable test
+/// backend.
+#[wasm_bindgen]
+pub fn jws_sign_bytes(
+    header_json: &str,
+    payload: &[u8],
+    private_key: &[u8],
+    backend: &str,
+    alg: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let expected_alg = if alg.is_empty() { None } else { Some(alg) };
+    let signed = jws::sign_bytes(header_json, payload, private_key, backend, expected_alg)
+        .map_err(js_err)?;
+    signed.to_json().map_err(js_err)
+}
+
+/// Verifies a JWS signature over a JSON payload.
+#[wasm_bindgen]
+pub fn jws_verify(
+    protected_header: &str,
+    payload_json: &str,
+    signature: &str,
+    public_key: &[u8],
+    backend: &str,
+) -> Result<bool, JsError> {
+    let backend = wasm_backend(backend)?;
+    let public_key = if public_key.is_empty() {
+        None
+    } else {
+        Some(public_key)
+    };
+    jws::verify(
+        protected_header,
+        payload_json,
+        signature,
+        public_key,
+        None,
+        backend,
+        None,
+    )
+    .map_err(js_err)
+}
+
+/// Verifies a JWS signature over raw payload octets.
+#[wasm_bindgen]
+pub fn jws_verify_bytes(
+    protected_header: &str,
+    payload: &[u8],
+    signature: &str,
+    public_key: &[u8],
+    backend: &str,
+) -> Result<bool, JsError> {
+    let backend = wasm_backend(backend)?;
+    let public_key = if public_key.is_empty() {
+        None
+    } else {
+        Some(public_key)
+    };
+    jws::verify_bytes(
+        protected_header,
+        payload,
+        signature,
+        public_key,
+        None,
+        backend,
+        None,
+    )
+    .map_err(js_err)
+}
+
+/// The canonical A2A Agent Card payload (JCS of the card without
+/// `signatures`).
+#[wasm_bindgen]
+pub fn agent_card_canonical_payload(card_json: &str) -> Result<String, JsError> {
+    agent_card::canonical_payload(card_json).map_err(js_err)
+}
+
+/// Creates an A2A `AgentCardSignature` JSON object through the
+/// pluggable test backend.
+#[wasm_bindgen]
+pub fn agent_card_sign(
+    card_json: &str,
+    protected_header_json: &str,
+    private_key: &[u8],
+    unprotected_header_json: &str,
+    backend: &str,
+    alg: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let unprotected = if unprotected_header_json.is_empty() {
+        None
+    } else {
+        Some(unprotected_header_json)
+    };
+    let expected_alg = if alg.is_empty() { None } else { Some(alg) };
+    let signature = agent_card::sign(
+        card_json,
+        protected_header_json,
+        private_key,
+        unprotected,
+        backend,
+        expected_alg,
+    )
+    .map_err(js_err)?;
+    signature.to_json().map_err(js_err)
+}
+
+/// Verifies an A2A `AgentCardSignature` JSON object against an Agent
+/// Card.
+#[wasm_bindgen]
+pub fn agent_card_verify(
+    card_json: &str,
+    signature_json: &str,
+    public_key: &[u8],
+    backend: &str,
+) -> Result<bool, JsError> {
+    let backend = wasm_backend(backend)?;
+    let public_key = if public_key.is_empty() {
+        None
+    } else {
+        Some(public_key)
+    };
+    agent_card::verify(card_json, signature_json, public_key, None, backend).map_err(js_err)
+}
+
+/// Lowercase hex SHA-256 `content_id` of an A2A signed receipt.
+#[wasm_bindgen]
+pub fn signed_receipt_content_id(receipt_json: &str) -> Result<String, JsError> {
+    signed_receipt::content_id(receipt_json).map_err(js_err)
+}
+
+/// The JCS signature preimage of an A2A signed receipt.
+#[wasm_bindgen]
+pub fn signed_receipt_signature_preimage(receipt_json: &str) -> Result<String, JsError> {
+    signed_receipt::signature_preimage(receipt_json).map_err(js_err)
+}
+
+/// Signs an A2A signed receipt through the pluggable test backend and
+/// returns the sealed receipt JSON.
+#[wasm_bindgen]
+pub fn signed_receipt_sign(
+    receipt_json: &str,
+    private_key: &[u8],
+    kid: &str,
+    signer_public_key: &str,
+    alg: &str,
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let signer_public_key = if signer_public_key.is_empty() {
+        None
+    } else {
+        Some(signer_public_key)
+    };
+    signed_receipt::sign(
+        receipt_json,
+        private_key,
+        kid,
+        signer_public_key,
+        alg,
+        backend,
+    )
+    .map_err(js_err)
+}
+
+/// Verifies an A2A signed receipt and returns JSON
+/// `{code, result, reason}`. `did_documents_json` maps DIDs to DID
+/// documents; `trusted_public_keys_json` is a JSON array of base64
+/// ML-DSA-65 public keys (empty means none).
+#[wasm_bindgen]
+pub fn signed_receipt_verify(
+    receipt_json: &str,
+    did_documents_json: &str,
+    trusted_public_keys_json: &str,
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let mut did_documents = BTreeMap::new();
+    if !did_documents_json.trim().is_empty() {
+        let value: serde_json::Value = serde_json::from_str(did_documents_json)
+            .map_err(|error| JsError::new(&format!("invalid did_documents JSON: {error}")))?;
+        let Some(map) = value.as_object() else {
+            return Err(JsError::new("did_documents must be a JSON object"));
+        };
+        for (did, document) in map {
+            let text = match document {
+                serde_json::Value::String(text) => text.clone(),
+                other => serde_json::to_string(other).map_err(|error| {
+                    JsError::new(&format!("invalid DID document for {did}: {error}"))
+                })?,
+            };
+            did_documents.insert(did.clone(), text);
+        }
+    }
+    let mut trusted_keys = None;
+    if !trusted_public_keys_json.trim().is_empty() {
+        let value: serde_json::Value = serde_json::from_str(trusted_public_keys_json)
+            .map_err(|error| JsError::new(&format!("invalid trusted_public_keys JSON: {error}")))?;
+        let Some(array) = value.as_array() else {
+            return Err(JsError::new("trusted_public_keys must be a JSON array"));
+        };
+        let mut keys = Vec::with_capacity(array.len());
+        for entry in array {
+            keys.push(
+                entry
+                    .as_str()
+                    .ok_or_else(|| JsError::new("trusted_public_keys entries must be strings"))?
+                    .to_string(),
+            );
+        }
+        trusted_keys = Some(keys);
+    }
+    let result = signed_receipt::verify(
+        receipt_json,
+        &did_documents,
+        trusted_keys.as_deref(),
+        None,
+        backend,
+    );
+    Ok(serde_json::json!({
+        "code": result.code(),
+        "result": result.result.as_str(),
+        "reason": result.reason,
+    })
+    .to_string())
+}
+
+/// The JCS bytes of a PQ hybrid delegation envelope without
+/// `signatures`.
+#[wasm_bindgen]
+pub fn pq_delegation_canonical_bytes(envelope_json: &str) -> Result<String, JsError> {
+    pq_delegation::canonical_bytes(envelope_json).map_err(js_err)
+}
+
+/// The binary PQ hybrid delegation signing preimage.
+#[wasm_bindgen]
+pub fn pq_delegation_preimage(envelope_json: &str) -> Result<Vec<u8>, JsError> {
+    pq_delegation::preimage(envelope_json).map_err(js_err)
+}
+
+/// The lowercase hex form of the PQ hybrid delegation signing preimage.
+#[wasm_bindgen]
+pub fn pq_delegation_preimage_hex(envelope_json: &str) -> Result<String, JsError> {
+    pq_delegation::preimage_hex(envelope_json).map_err(js_err)
+}
+
+/// The composite `shake256:` key identifier from hex-encoded Ed25519 and
+/// ML-DSA-65 public keys.
+#[wasm_bindgen]
+pub fn pq_delegation_composite_kid(
+    ed25519_public_key_hex: &str,
+    ml_dsa_65_public_key_hex: &str,
+) -> Result<String, JsError> {
+    pq_delegation::composite_kid_hex(ed25519_public_key_hex, ml_dsa_65_public_key_hex)
+        .map_err(js_err)
+}
+
+/// Signs a PQ hybrid delegation envelope through the pluggable test
+/// backend and returns the signed envelope JSON.
+#[wasm_bindgen]
+pub fn pq_delegation_sign(
+    envelope_json: &str,
+    ed25519_private_key: &[u8],
+    ml_dsa_65_private_key: &[u8],
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    pq_delegation::sign(
+        envelope_json,
+        ed25519_private_key,
+        ml_dsa_65_private_key,
+        backend,
+    )
+    .map_err(js_err)
+}
+
+/// Verifies a PQ hybrid delegation envelope and returns the result
+/// string (`VALID`, `MALFORMED`, `KID_MISMATCH`, `SIGNATURE_INVALID`
+/// or `EXPIRED`).
+#[wasm_bindgen]
+pub fn pq_delegation_verify(
+    envelope_json: &str,
+    ed25519_public_key_hex: &str,
+    ml_dsa_65_public_key_hex: &str,
+    verification_time: f64,
+    backend: &str,
+) -> Result<String, JsError> {
+    let backend = wasm_backend(backend)?;
+    let ed_public = crate::data_integrity::multibase::decode_hex(ed25519_public_key_hex)
+        .map_err(|error| JsError::new(&format!("invalid ed25519 public key hex: {error}")))?;
+    let ml_public = crate::data_integrity::multibase::decode_hex(ml_dsa_65_public_key_hex)
+        .map_err(|error| JsError::new(&format!("invalid ml_dsa_65 public key hex: {error}")))?;
+    if !verification_time.is_finite()
+        || verification_time.fract() != 0.0
+        || verification_time.abs() > 9_007_199_254_740_992.0
+    {
+        return Err(JsError::new(
+            "verification_time must be an integer Unix timestamp",
+        ));
+    }
+    let time = verification_time as i64;
+    let result = pq_delegation::verify(&envelope_json, &ed_public, &ml_public, time, backend);
+    Ok(result.as_str().to_string())
+}

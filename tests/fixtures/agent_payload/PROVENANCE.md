@@ -131,3 +131,18 @@ canon-rs / `spec/fixtures/corpora` in canon). The identity workflow runs
 against the released canon gem and published canon-rs versions, which do
 not yet contain `AgentPayload`; add `agent_payload` corpus rows to the
 shared identity gate after the release that ships these APIs.
+
+
+## A2A signed-receipt and PQ delegation vectors (moxml/canon#524)
+
+* `a2a/signed_receipts_vectors.json` — verbatim copy of the Council of
+  AI `signed-receipts/v1` draft 0.3 conformance vectors
+  (`https://councilof.ai/spec/signed-receipts/v1/conformance/vectors.json`,
+  Apache-2.0), retrieved 2027-01-01. 17 core Ed25519 cases plus the 4
+  ML-DSA-65 interop cases copied from
+  `@fractalai/pqc-agent-receipts-conformance` 0.3.1 (Apache-2.0).
+* `durga/delegation_vectors.json` — verbatim copy of the
+  `johnInarti/pqc-agentic-delegation-vectors` `vectors.json`
+  (Apache-2.0), retrieved 2027-01-01; the Apache-2.0 test vectors for
+  `draft-durga-pquip-pqc-agentic-delegation-02` (Appendix A, pos-01
+  through neg-11), using public test-only seeds.

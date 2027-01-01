@@ -138,6 +138,37 @@ pub enum Error {
         /// Configured limit.
         limit: usize,
     },
+    /// A COSE, SCITT or C2PA structure or signing operation was refused
+    /// (Ruby `Canon::Cose::Error`). `reason` is the machine-readable
+    /// failure category (for example `malformed_structure`,
+    /// `unsupported_algorithm` or `missing_payload`).
+    Cose {
+        /// Machine-readable failure category.
+        reason: String,
+        /// Human-readable message.
+        message: String,
+    },
+    /// A W3C Data Integrity proof operation was refused (Ruby
+    /// `Canon::DataIntegrity::Error`). `reason` is the machine-readable
+    /// failure category (for example `unsupported_cryptosuite`,
+    /// `invalid_proof` or `invalid_multikey`).
+    DataIntegrity {
+        /// Machine-readable failure category.
+        reason: String,
+        /// Human-readable message.
+        message: String,
+    },
+    /// An agent-payload signing operation (JWS, Agent Card, signed
+    /// receipt or PQ hybrid delegation) was refused (Ruby
+    /// `Canon::AgentPayload::Error`). `reason` is the machine-readable
+    /// failure category (for example `invalid_jws_header` or
+    /// `unsupported_jws_algorithm`).
+    AgentPayloadSigning {
+        /// Machine-readable failure category.
+        reason: String,
+        /// Human-readable message.
+        message: String,
+    },
     /// The two compared inputs declared incompatible formats.
     CompareFormatMismatch {
         /// First format.
@@ -222,9 +253,31 @@ impl fmt::Display for Error {
                     write!(f, "{kind} ({actual}) exceeds limit ({limit})")
                 }
             }
+            Error::Cose { message, .. } => write!(f, "COSE error: {message}"),
+            Error::DataIntegrity { message, .. } => {
+                write!(f, "Data Integrity error: {message}")
+            }
+            Error::AgentPayloadSigning { message, .. } => {
+                write!(f, "agent payload error: {message}")
+            }
             Error::CompareFormatMismatch { first, second } => {
                 write!(f, "Cannot compare different formats: {first} vs {second}")
             }
+        }
+    }
+}
+
+impl Error {
+    /// Machine-readable failure category for the signing errors
+    /// ([`Error::Cose`], [`Error::DataIntegrity`] and
+    /// [`Error::AgentPayloadSigning`]). Other variants return `None`.
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Error::Cose { reason, .. }
+            | Error::DataIntegrity { reason, .. }
+            | Error::AgentPayloadSigning { reason, .. } => Some(reason.as_str()),
+            _ => None,
         }
     }
 }

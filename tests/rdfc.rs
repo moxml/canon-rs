@@ -821,6 +821,7 @@ fn hash_n_degree_quads_work_budget_is_enforced() {
         &shared,
         &RdfcOptions {
             max_deep_iterations: Some(0),
+            ..RdfcOptions::default()
         },
     )
     .expect_err("zero work budget refuses N-degree hashing");
@@ -836,8 +837,67 @@ fn hash_n_degree_quads_work_budget_is_enforced() {
         &poison,
         &RdfcOptions {
             max_deep_iterations: Some(1_000),
+            ..RdfcOptions::default()
         },
     )
     .expect_err("clique exceeds a 1000-call budget");
     assert!(matches!(error, Error::Rdfc(_)), "{error:?}");
+}
+
+#[test]
+fn rdfc_digest_parameterization_matches_sha384_vector() {
+    use canon_rs::rdfc::RdfcDigest;
+
+    assert_eq!(RdfcDigest::default(), RdfcDigest::Sha256);
+    assert_eq!(RdfcDigest::Sha256.name(), "sha256");
+    assert_eq!(RdfcDigest::Sha384.name(), "sha384");
+    assert_eq!(RdfcDigest::Sha512.name(), "sha512");
+    assert_eq!(RdfcDigest::Sha256.size(), 32);
+    assert_eq!(RdfcDigest::Sha384.size(), 48);
+    assert_eq!(RdfcDigest::Sha512.size(), 64);
+
+    // FIPS 180-4 "abc" vectors.
+    assert_eq!(
+        RdfcDigest::Sha256.hexdigest(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        RdfcDigest::Sha384.hexdigest(b"abc"),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    );
+    assert_eq!(
+        RdfcDigest::Sha512.hexdigest(b"abc"),
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    );
+    assert_eq!(RdfcDigest::Sha384.digest(b"abc").len(), 48);
+
+    // W3C RDFC-1.0 evaluation test075 is the SHA-384 parameterization of
+    // the test020 diamond graph: the input is identical, the issued
+    // labels differ because SHA-384 orders the blank nodes differently.
+    let input = read_fixture("test075-in.nq");
+    let expected_384 = read_fixture("test075-rdfc10.nq");
+    let expected_256 = read_fixture("test020-rdfc10.nq");
+    let actual_384 = rdfc::canonicalize_with(
+        &input,
+        &RdfcOptions {
+            digest: RdfcDigest::Sha384,
+            ..RdfcOptions::default()
+        },
+    )
+    .expect("SHA-384 canonicalization");
+    assert_eq!(actual_384, expected_384);
+    let actual_256 = rdfc_canonicalize(&input).expect("SHA-256 canonicalization");
+    assert_eq!(actual_256, expected_256);
+    assert_ne!(actual_384, actual_256);
+
+    // SHA-512 produces stable output of the same shape.
+    let actual_512 = rdfc::canonicalize_with(
+        &input,
+        &RdfcOptions {
+            digest: RdfcDigest::Sha512,
+            ..RdfcOptions::default()
+        },
+    )
+    .expect("SHA-512 canonicalization");
+    assert_eq!(actual_512.lines().count(), expected_384.lines().count());
 }

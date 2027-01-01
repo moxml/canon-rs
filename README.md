@@ -1055,6 +1055,111 @@ deterministic CBOR claims. `tests/agent_payload.rs` drives every vector;
 the Ruby recipes live in canon's
 `docs/_references/agent-payload-canonicalization.adoc`.
 
+### Signing preimages (COSE, SCITT, C2PA, Data Integrity, JWS/A2A/PQ)
+
+Three modules add signing preimage and signature-structure helpers with a
+pluggable crypto backend (moxml/canon-rs#64, #65, #66). canon owns the
+preimage bytes and header validation; cryptography and key management
+stay behind the `canon_rs::signing::Backend` trait:
+
+* `canon_rs::signing` — `SignatureAlgorithm` (Ed25519, ECDSA
+  `ES256`/`ES384`/`ES512`, `RS256`/`RS384`/`RS512`, `PS256`/`PS384`/`PS512`,
+  ML-DSA-44/65/87, SLH-DSA-128/192/256) with COSE and JWS identifier
+  mappings, the `Backend` trait (`sign`, `verify`, `public_key`), and
+  `TestBackend` — a non-cryptographic deterministic backend for structural
+  conformance tests and the wasm/C ABI create/verify round-trips. Its
+  "signatures" are a keyed SHA-512 expansion over the algorithm, derived
+  key and data; it detects tampering but provides **no security**. Plug a
+  real cryptographic backend (software library, HSM, remote signer) for
+  production signatures.
+* `canon_rs::cose` — COSE_Sign1 (RFC 9052) over RFC 8949 §4.2.1
+  deterministic CBOR: `Sig_structure` construction, protected/unprotected
+  header validation, `kid` handling, detached payloads, external AAD and
+  verification; `cose::c2pa` computes deterministic C2PA 2.2 §10.1 claim
+  CBOR, the claim SHA-256 digest and the detached `COSE_Sign1_Tagged`
+  `Sig_structure`, and signs/verifies claims; `cose::scitt` builds and
+  verifies RFC 9942/9943 Signed Statements and Transparent Statements
+  (receipts in the unprotected `receipts` label 394), RFC 9162
+  inclusion/consistency proof content (`[tree_size, index, [hash, ...]]`),
+  receipt headers and `Sig_structure`s.
+* `canon_rs::data_integrity` — W3C Data Integrity 1.1 proof preimages for
+  `eddsa-jcs-2022`, `eddsa-rdfc-2022`, the ML-DSA suites
+  (`mldsa44/65/87-jcs-2024`, `mldsa44/65/87-rdfc-2024`) and the SLH-DSA
+  suites (`slhdsa128/192/256-jcs-2024`, `slhdsa128/192/256-rdfc-2024`):
+  canonical proof configuration, transformed document, `hashData`
+  preimage, `create_proof` / `verify_proof`, `did:key` Multikey
+  decoding and XML Schema `dateTime` validation. The RDFC-1.0
+  canonicalizer accepts a digest parameter (`rdfc::RdfcOptions { digest:
+  RdfcDigest::Sha384 }` for the SHA-384 suites; SHA-512 likewise).
+* `canon_rs::agent_payload` extensions — `jws` (RFC 7515 compact and
+  detached signing input over JCS headers and JSON payloads or raw
+  octets, protected header base64url encode/decode, sign/verify),
+  `agent_card` (A2A Agent Card canonical payload and `AgentCardSignature`
+  sign/verify), `signed_receipt` (A2A `signed-receipts/v1` `content_id`,
+  signature preimage, sign and verify with `VALID` / `INVALID` /
+  `UNVERIFIABLE_KEY` results and `did:web` key resolution), and
+  `pq_delegation` (draft-durga-pquip-pqc-agentic-delegation-02 hybrid
+  Ed25519 + ML-DSA-65 envelope preimage `PQ-AGENTIC-DELEGATION-V1\0 ||
+  JCS(envelope minus signatures)`, composite `shake256:` key identifier,
+  sign and five-state verification). `agent_payload::sha3::shake256` is a
+  pure-Rust FIPS 202 SHAKE256 (Keccak-f[1600]) used for the composite kid.
+
+```rust
+use canon_rs::cose::sign1;
+
+// COSE WG EdDSA vector: ["Signature1", protected, h'', payload].
+let preimage = sign1::sig_structure(
+    b"This is the content.",
+    &[0xa2, 0x01, 0x27, 0x03, 0x00],
+    b"",
+)?;
+let hex: String = preimage.iter().map(|byte| format!("{byte:02x}")).collect();
+assert_eq!(
+    hex,
+    "846a5369676e61747572653145a2012703004054546869732069732074686520636f6e74656e742e"
+);
+```
+
+Wasm exports: `cose_sig_structure`, `cose_protected_header_encode`,
+`cose_sign1_create`, `cose_sign1_verify`, `cose_sign1_verify_detached`,
+`c2pa_claim_cbor`, `c2pa_claim_digest`, `c2pa_sig_structure`,
+`c2pa_sign_claim`, `c2pa_verify_claim`, `scitt_inclusion_proof_content`,
+`scitt_consistency_proof_content`,
+`scitt_signed_statement_sig_structure`, `scitt_signed_statement`,
+`scitt_verify_signed_statement`, `scitt_verify_signed_statement_detached`,
+`scitt_inclusion_receipt_sig_structure`,
+`scitt_consistency_receipt_sig_structure`, `scitt_inclusion_receipt`,
+`scitt_consistency_receipt`, `scitt_verify_receipt`,
+`scitt_verify_receipt_detached`, `data_integrity_proof_configuration`,
+`data_integrity_transformed_document`, `data_integrity_hash_data`,
+`data_integrity_hash_data_hex`, `data_integrity_create_proof`,
+`data_integrity_verify_proof`, `jws_encode_protected_header`,
+`jws_decode_protected_header`, `jws_signing_input`,
+`jws_signing_input_bytes`, `jws_sign`, `jws_sign_bytes`, `jws_verify`,
+`jws_verify_bytes`, `agent_card_canonical_payload`, `agent_card_sign`,
+`agent_card_verify`, `signed_receipt_content_id`,
+`signed_receipt_signature_preimage`, `signed_receipt_sign`,
+`signed_receipt_verify`, `pq_delegation_canonical_bytes`,
+`pq_delegation_preimage`, `pq_delegation_preimage_hex`,
+`pq_delegation_composite_kid`, `pq_delegation_sign`,
+`pq_delegation_verify`. The C ABI exposes the same functions under the
+`canon_` prefix (`canon_cose_*`, `canon_c2pa_*`, `canon_scitt_*`,
+`canon_data_integrity_*`, `canon_jws_*`, `canon_agent_card_*`,
+`canon_signed_receipt_*`, `canon_pq_delegation_*`).
+
+Tests and interop fixtures: `tests/cose.rs` (COSE WG EdDSA/ES256 vectors,
+RFC 8152 Appendix C, SCITT/C2PA independent vectors, RFC 9162 proofs,
+tamper rejection), `tests/data_integrity.rs` (W3C eddsa-jcs/rdfc vectors,
+six quantum JCS/RDFC vectors including the SHA-384 RDFC-1.0 test075
+vector, all 14 suite preimages and multikey decoding),
+`tests/agent_payload_signing.rs` (JWS shared vectors, A2A signed-receipt
+17 core + 4 interop vectors, the published seal vector, all 12 PQ
+delegation draft vectors) and `tests/rdfc.rs` (digest
+parameterization). Fixtures are copied from the Ruby canon gem
+(`tests/fixtures/cose`, `tests/fixtures/data_integrity`,
+`tests/fixtures/agent_payload/a2a`, `tests/fixtures/agent_payload/durga`;
+see the `PROVENANCE.md` files beside them).
+
 ### RDF Dataset Canonicalization 1.0 (RDFC-1.0)
 
 [RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/rdf-canon/)
@@ -1571,6 +1676,8 @@ sorted)`, `jsonl_canonical_digest(input, sorted)`, `jsonl_digests(input)`,
 `yaml_multidoc_canonical_form` / `yaml_multidoc_canonical_digest` /
 `yaml_multidoc_digests` / `yaml_multidoc_equivalent` functions (refused
 in the bundle: no YAML engine).
+The signing-preimage surface (COSE, C2PA, SCITT, Data Integrity, JWS, A2A
+exports above; see "Signing preimages") is exposed in the same module.
 Refusals surface as JS errors carrying the typed error's message; the
 bundle ships without YAML and TOML (see Known limitations).
 `wasm-release.yml` attaches `canon-wasm-<version>.tgz` to every GitHub
@@ -1614,9 +1721,7 @@ Exports: `canon_canonical_form`, `canon_canonical_bytes`,
 `canon_jsonl_digests` (JSON array text), `canon_jsonl_equivalent`,
 `canon_equivalent`, `canon_diff` (JSON text), `canon_merge` (JSON text:
 `merged`, `clean`, `conflicts`), `canon_patch_generate`,
-`canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate` —
-the same surface and JSON result shapes as the wasm bundle (the
-semantic tree diff is not yet exposed through the C ABI).
+`canon_patch_apply`, `canon_merge_patch` and `canon_merge_generate`, plus the signing-preimage surface (`canon_cose_*`, `canon_c2pa_*`, `canon_scitt_*`, `canon_data_integrity_*`, `canon_jws_*`, `canon_agent_card_*`, `canon_signed_receipt_*`, `canon_pq_delegation_*`; see the signing section above and `canon-c/README.md`) — the same surface and JSON result shapes as the wasm bundle (the semantic tree diff is not yet exposed through the C ABI).
 
 `.github/workflows/c-abi.yml` builds canon-c and runs the C smoke test
 (`canon-c/tests/c/smoke.c`, linked against the shared library) on Linux,

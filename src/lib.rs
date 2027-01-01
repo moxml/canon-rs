@@ -97,6 +97,8 @@
 pub mod agent_payload;
 pub mod cbor;
 mod compare;
+pub mod cose;
+pub mod data_integrity;
 mod error;
 mod format;
 mod html;
@@ -107,6 +109,7 @@ pub mod multidoc;
 pub mod patch;
 pub mod rdfc;
 pub mod semantic;
+pub mod signing;
 pub mod stream;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod toml;

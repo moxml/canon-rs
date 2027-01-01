@@ -4,13 +4,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use sha2::{Digest as _, Sha256};
+use sha2::{Sha256, Sha384, Sha512};
 
 use crate::error::{Error, Result};
-use crate::util::{hex_encode, sha256_hex};
+use crate::util::hex_encode;
 
 use super::nquads::{write_quad_masked, write_quad_relabeled, Dataset, Quad, Term};
-use super::{RdfcOptions, MAX_RECURSION_DEPTH};
+use super::{RdfcDigest, RdfcOptions, MAX_RECURSION_DEPTH};
 
 /// An identifier issuer (RDFC-1.0 Section 4.5): maps existing blank node
 /// identifiers to issued identifiers `<prefix><counter>`, in issuance
@@ -70,6 +70,30 @@ struct Canonicalizer<'a> {
     canonical_issuer: IdentifierIssuer,
     remaining_deep_iterations: usize,
     max_deep_iterations: usize,
+    digest: RdfcDigest,
+}
+
+/// Streams the sorted first-degree statement byte ranges into `D` and
+/// returns the lowercase hex digest.
+fn hash_ranges<D: sha2::Digest>(buffer: &str, ranges: &[(usize, usize)]) -> String {
+    let bytes = buffer.as_bytes();
+    let mut hasher = D::new();
+    for &(start, end) in ranges {
+        hasher.update(&bytes[start..end]);
+    }
+    hex_encode(&hasher.finalize())
+}
+
+/// Dispatches the first-degree hash over the sorted statement ranges to
+/// the algorithm selected by `digest` (SHA-256 for the RDFC-1.0
+/// Recommendation, SHA-384/SHA-512 for the post-quantum Data Integrity
+/// cryptosuites).
+fn hash_first_degree_ranges(digest: RdfcDigest, buffer: &str, ranges: &[(usize, usize)]) -> String {
+    match digest {
+        RdfcDigest::Sha256 => hash_ranges::<Sha256>(buffer, ranges),
+        RdfcDigest::Sha384 => hash_ranges::<Sha384>(buffer, ranges),
+        RdfcDigest::Sha512 => hash_ranges::<Sha512>(buffer, ranges),
+    }
 }
 
 /// Runs the canonical labeling steps (RDFC-1.0 Sections 4.5-4.8) and
@@ -126,7 +150,9 @@ fn canonical_labels(dataset: &Dataset, options: &RdfcOptions) -> Result<BTreeMap
 
     // Steps 2-3: first-degree hash for every blank node, staging each
     // mention set's masked statements in one reusable buffer and
-    // sorting byte ranges instead of allocating per-quad strings.
+    // sorting byte ranges instead of allocating per-quad strings. The
+    // hash algorithm follows `options.digest` (SHA-256 by default).
+    let digest = options.digest;
     let mut first_degree_hashes: Vec<String> = Vec::with_capacity(labels.len());
     let mut hash_buffer = String::new();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -141,11 +167,7 @@ fn canonical_labels(dataset: &Dataset, options: &RdfcOptions) -> Result<BTreeMap
         ranges.sort_unstable_by(|left, right| {
             hash_buffer[left.0..left.1].cmp(&hash_buffer[right.0..right.1])
         });
-        let mut hasher = Sha256::new();
-        for &(start, end) in &ranges {
-            hasher.update(&hash_buffer.as_bytes()[start..end]);
-        }
-        first_degree_hashes.push(hex_encode(&hasher.finalize()));
+        first_degree_hashes.push(hash_first_degree_ranges(digest, &hash_buffer, &ranges));
     }
 
     let mut canonical_issuer = IdentifierIssuer::new("c14n");
@@ -186,6 +208,7 @@ fn canonical_labels(dataset: &Dataset, options: &RdfcOptions) -> Result<BTreeMap
         canonical_issuer,
         remaining_deep_iterations: max_deep_iterations,
         max_deep_iterations,
+        digest,
     };
 
     // Step 5: N-degree refinement for each shared first-degree hash, in
@@ -379,7 +402,7 @@ impl Canonicalizer<'_> {
         }
 
         // Step 6: hash the data and return the updated issuer.
-        Ok((sha256_hex(data_to_hash.as_bytes()), issuer))
+        Ok((self.digest.hexdigest(data_to_hash.as_bytes()), issuer))
     }
 
     /// Section 4.7 Hash Related Blank Node.
@@ -406,7 +429,7 @@ impl Canonicalizer<'_> {
         } else {
             input.push_str(&self.first_degree_hashes[related_id]);
         }
-        sha256_hex(input.as_bytes())
+        self.digest.hexdigest(input.as_bytes())
     }
 }
 
