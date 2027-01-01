@@ -297,8 +297,7 @@ fn canonicalize_document(
     options: &RdfcOptions,
 ) -> Result<(String, BTreeMap<String, String>)> {
     let dataset = Dataset::parse(input)?;
-    let (quads, issued) = canonicalize::canonicalize_dataset(&dataset, options)?;
-    Ok((NQuads::serialize(&quads), issued))
+    canonicalize::canonicalize_document(&dataset, options)
 }
 
 /// Canonicalizes `input` and returns the relabeled dataset (blank nodes

@@ -59,6 +59,7 @@
 //! [`parse_strict`] accepts it and [`encode_deterministic`] reproduces
 //! it byte-for-byte.
 
+mod canonical;
 mod compare;
 mod decoder;
 mod encoder;
@@ -88,8 +89,7 @@ pub const MAX_NODES: usize = 1_000_000;
 /// refuses, and [`crate::Error::SizeLimitExceeded`] past [`MAX_DEPTH`] or
 /// [`MAX_NODES`].
 pub fn canonical_form(input: &[u8]) -> Result<Vec<u8>> {
-    let value = parse(input)?;
-    encode_deterministic(&value)
+    canonical::canonical_form(input)
 }
 
 /// Lowercase SHA-256 hex digest of the deterministic encoding of `input`.

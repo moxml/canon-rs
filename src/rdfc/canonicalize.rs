@@ -2,12 +2,14 @@
 //! 2024): canonical issuer, first-degree hashes, N-degree hash
 //! refinement with permutation search and the dataset relabeling.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use sha2::{Digest as _, Sha256};
 
 use crate::error::{Error, Result};
-use crate::util::sha256_hex;
+use crate::util::{hex_encode, sha256_hex};
 
-use super::nquads::{serialize_quad_with, Dataset, Quad, Term};
+use super::nquads::{write_quad_masked, write_quad_relabeled, Dataset, Quad, Term};
 use super::{RdfcOptions, MAX_RECURSION_DEPTH};
 
 /// An identifier issuer (RDFC-1.0 Section 4.5): maps existing blank node
@@ -55,60 +57,112 @@ impl IdentifierIssuer {
     }
 }
 
+/// Blank node labels are interned to indexes in code point order once,
+/// and the mention map, first-degree hashes and permutation lists all
+/// operate on those indexes instead of cloning label strings into
+/// `BTreeMap`/`Vec<String>` structures on every step.
 struct Canonicalizer<'a> {
     quads: &'a [Quad],
-    quads_by_blank: BTreeMap<String, Vec<usize>>,
-    first_degree_hashes: BTreeMap<String, String>,
+    labels: Vec<&'a str>,
+    label_ids: HashMap<&'a str, usize>,
+    quads_by_blank: Vec<Vec<usize>>,
+    first_degree_hashes: Vec<String>,
     canonical_issuer: IdentifierIssuer,
     remaining_deep_iterations: usize,
     max_deep_iterations: usize,
 }
 
-/// Result of canonicalizing a parsed dataset: the relabeled quads (with
-/// canonical `c14n` labels) and the issued identifiers map.
-pub(super) fn canonicalize_dataset(
-    dataset: &Dataset,
-    options: &RdfcOptions,
-) -> Result<(Dataset, BTreeMap<String, String>)> {
-    let mut quads_by_blank: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, quad) in dataset.quads.iter().enumerate() {
-        for label in quad_blank_labels(quad) {
-            quads_by_blank.entry(label).or_default().push(index);
+/// Runs the canonical labeling steps (RDFC-1.0 Sections 4.5-4.8) and
+/// returns the issued identifiers map.
+fn canonical_labels(dataset: &Dataset, options: &RdfcOptions) -> Result<BTreeMap<String, String>> {
+    // Collect the unique blank node labels in code point order so the
+    // interned ids reproduce the BTreeMap iteration order the algorithm
+    // specifies (code point order of labels and first-degree hashes).
+    let mut labels: Vec<&str> = Vec::new();
+    {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for quad in &dataset.quads {
+            for term in [Some(&quad.subject), Some(&quad.object), quad.graph.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                if let Term::BlankNode(label) = term {
+                    if seen.insert(label.as_str()) {
+                        labels.push(label.as_str());
+                    }
+                }
+            }
+        }
+    }
+    labels.sort_unstable();
+    let label_ids: HashMap<&str, usize> = labels
+        .iter()
+        .enumerate()
+        .map(|(id, &label)| (label, id))
+        .collect();
+
+    // Step 1: blank node -> quads map (subject, object, graph order,
+    // each quad listed once per blank node it mentions).
+    let mut quads_by_blank: Vec<Vec<usize>> = vec![Vec::new(); labels.len()];
+    for (quad_index, quad) in dataset.quads.iter().enumerate() {
+        let mut ids = [0usize; 3];
+        let mut count = 0usize;
+        for term in [Some(&quad.subject), Some(&quad.object), quad.graph.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Term::BlankNode(label) = term {
+                let id = label_ids[label.as_str()];
+                if !ids[..count].contains(&id) {
+                    ids[count] = id;
+                    count += 1;
+                }
+            }
+        }
+        for &id in &ids[..count] {
+            quads_by_blank[id].push(quad_index);
         }
     }
 
-    let mut state = Canonicalizer {
-        quads: &dataset.quads,
-        quads_by_blank,
-        first_degree_hashes: BTreeMap::new(),
-        canonical_issuer: IdentifierIssuer::new("c14n"),
-        remaining_deep_iterations: 0,
-        max_deep_iterations: 0,
-    };
-
-    // Steps 2-3: first-degree hash for every blank node.
-    let labels: Vec<String> = state.quads_by_blank.keys().cloned().collect();
-    for label in &labels {
-        let hash = state.hash_first_degree_quads(label);
-        state.first_degree_hashes.insert(label.clone(), hash);
+    // Steps 2-3: first-degree hash for every blank node, staging each
+    // mention set's masked statements in one reusable buffer and
+    // sorting byte ranges instead of allocating per-quad strings.
+    let mut first_degree_hashes: Vec<String> = Vec::with_capacity(labels.len());
+    let mut hash_buffer = String::new();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (reference_id, &reference) in labels.iter().enumerate() {
+        hash_buffer.clear();
+        ranges.clear();
+        for &quad_index in &quads_by_blank[reference_id] {
+            let start = hash_buffer.len();
+            write_quad_masked(&dataset.quads[quad_index], reference, &mut hash_buffer);
+            ranges.push((start, hash_buffer.len()));
+        }
+        ranges.sort_unstable_by(|left, right| {
+            hash_buffer[left.0..left.1].cmp(&hash_buffer[right.0..right.1])
+        });
+        let mut hasher = Sha256::new();
+        for &(start, end) in &ranges {
+            hasher.update(&hash_buffer.as_bytes()[start..end]);
+        }
+        first_degree_hashes.push(hex_encode(&hasher.finalize()));
     }
-    let mut hash_to_blank_nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for label in &labels {
-        let hash = state.first_degree_hashes[label].clone();
-        hash_to_blank_nodes
-            .entry(hash)
-            .or_default()
-            .push(label.clone());
-    }
 
-    // Step 4: unique first-degree hashes get canonical identifiers in
-    // code point order of the hash; the rest are deferred to step 5.
-    let mut non_unique: Vec<Vec<String>> = Vec::new();
-    for id_list in hash_to_blank_nodes.values() {
-        if id_list.len() > 1 {
-            non_unique.push(id_list.clone());
-        } else {
-            state.canonical_issuer.issue(&id_list[0]);
+    let mut canonical_issuer = IdentifierIssuer::new("c14n");
+    let mut non_unique: Vec<Vec<usize>> = Vec::new();
+    {
+        let mut hash_to_nodes: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (id, hash) in first_degree_hashes.iter().enumerate() {
+            hash_to_nodes.entry(hash.as_str()).or_default().push(id);
+        }
+        // Step 4: unique first-degree hashes get canonical identifiers
+        // in code point order of the hash; the rest are deferred.
+        for (_, id_list) in hash_to_nodes {
+            if id_list.len() > 1 {
+                non_unique.push(id_list);
+            } else {
+                canonical_issuer.issue(labels[id_list[0]]);
+            }
         }
     }
 
@@ -122,14 +176,24 @@ pub(super) fn canonicalize_dataset(
         .saturating_mul(non_unique_count)
         .saturating_mul(non_unique_count);
     let max_deep_iterations = options.max_deep_iterations.unwrap_or(default_budget);
-    state.max_deep_iterations = max_deep_iterations;
-    state.remaining_deep_iterations = max_deep_iterations;
+
+    let mut state = Canonicalizer {
+        quads: &dataset.quads,
+        labels,
+        label_ids,
+        quads_by_blank,
+        first_degree_hashes,
+        canonical_issuer,
+        remaining_deep_iterations: max_deep_iterations,
+        max_deep_iterations,
+    };
 
     // Step 5: N-degree refinement for each shared first-degree hash, in
     // code point order of the hash.
     for id_list in &non_unique {
         let mut hash_path_list: Vec<(String, IdentifierIssuer)> = Vec::new();
-        for identifier in id_list {
+        for &id in id_list {
+            let identifier = state.labels[id];
             if state.canonical_issuer.has(identifier) {
                 continue;
             }
@@ -146,8 +210,16 @@ pub(super) fn canonicalize_dataset(
         }
     }
 
-    // Step 6: relabel the dataset from the issued identifiers map.
-    let issued: BTreeMap<String, String> = state.canonical_issuer.issued;
+    Ok(state.canonical_issuer.issued)
+}
+
+/// Result of canonicalizing a parsed dataset: the relabeled quads (with
+/// canonical `c14n` labels) and the issued identifiers map.
+pub(super) fn canonicalize_dataset(
+    dataset: &Dataset,
+    options: &RdfcOptions,
+) -> Result<(Dataset, BTreeMap<String, String>)> {
+    let issued = canonical_labels(dataset, options)?;
     let mut quads = Vec::with_capacity(dataset.quads.len());
     for quad in &dataset.quads {
         quads.push(relabel_quad(quad, &issued)?);
@@ -155,29 +227,31 @@ pub(super) fn canonicalize_dataset(
     Ok((Dataset { quads }, issued))
 }
 
-impl Canonicalizer<'_> {
-    /// Section 4.6 Hash First Degree Quads.
-    fn hash_first_degree_quads(&self, reference: &str) -> String {
-        let mut nquads: Vec<String> = self.quads_by_blank[reference]
-            .iter()
-            .map(|&index| {
-                serialize_quad_with(&self.quads[index], &|label| {
-                    if label == reference {
-                        "a".to_string()
-                    } else {
-                        "z".to_string()
-                    }
-                })
-            })
-            .collect();
-        nquads.sort();
-        let mut joined = String::new();
-        for nquad in &nquads {
-            joined.push_str(nquad);
-        }
-        sha256_hex(joined.as_bytes())
+/// Result of canonicalizing a parsed dataset straight to its canonical
+/// N-Quads text: relabeled statements are staged in one buffer and
+/// ordered by byte range, so the intermediate relabeled `Dataset` and
+/// per-statement `String`s are never allocated.
+pub(super) fn canonicalize_document(
+    dataset: &Dataset,
+    options: &RdfcOptions,
+) -> Result<(String, BTreeMap<String, String>)> {
+    let issued = canonical_labels(dataset, options)?;
+    let mut buffer = String::new();
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(dataset.quads.len());
+    for quad in &dataset.quads {
+        let start = buffer.len();
+        write_quad_relabeled(quad, &issued, &mut buffer);
+        ranges.push((start, buffer.len()));
     }
+    ranges.sort_unstable_by(|left, right| buffer[left.0..left.1].cmp(&buffer[right.0..right.1]));
+    let mut out = String::with_capacity(buffer.len());
+    for (start, end) in ranges {
+        out.push_str(&buffer[start..end]);
+    }
+    Ok((out, issued))
+}
 
+impl Canonicalizer<'_> {
     /// Section 4.8 Hash N-Degree Quads.
     fn hash_n_degree_quads(
         &mut self,
@@ -202,36 +276,25 @@ impl Canonicalizer<'_> {
 
         // Step 3: related hashes for every blank node component of the
         // mention set that is not `identifier`.
-        let mut hash_to_related: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        {
-            let quad_indices = self.quads_by_blank[identifier].clone();
-            for quad_index in quad_indices {
-                let quad = &self.quads[quad_index];
-                let components = [
-                    ("s", Some(&quad.subject)),
-                    ("o", Some(&quad.object)),
-                    ("g", quad.graph.as_ref()),
-                ];
-                for (position, component) in components {
-                    let Some(Term::BlankNode(related)) = component else {
-                        continue;
-                    };
-                    if related == identifier {
-                        continue;
-                    }
-                    let hash = hash_related_blank_node(
-                        &self.canonical_issuer,
-                        &self.first_degree_hashes,
-                        related,
-                        quad,
-                        &issuer,
-                        position,
-                    );
-                    hash_to_related
-                        .entry(hash)
-                        .or_default()
-                        .push(related.clone());
+        let identifier_id = self.label_ids[identifier];
+        let mut hash_to_related: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for &quad_index in &self.quads_by_blank[identifier_id] {
+            let quad = &self.quads[quad_index];
+            let components = [
+                ("s", Some(&quad.subject)),
+                ("o", Some(&quad.object)),
+                ("g", quad.graph.as_ref()),
+            ];
+            for (position, component) in components {
+                let Some(Term::BlankNode(related)) = component else {
+                    continue;
+                };
+                if related == identifier {
+                    continue;
                 }
+                let related_id = self.label_ids[related.as_str()];
+                let hash = self.hash_related_blank_node(related_id, quad, &issuer, position);
+                hash_to_related.entry(hash).or_default().push(related_id);
             }
         }
 
@@ -242,22 +305,23 @@ impl Canonicalizer<'_> {
         for (related_hash, blank_node_list) in hash_to_related {
             data_to_hash.push_str(&related_hash);
             let mut permutation = blank_node_list;
-            permutation.sort();
+            permutation.sort_unstable();
             let mut chosen_path: Option<String> = None;
             let mut chosen_issuer: Option<IdentifierIssuer> = None;
             loop {
                 let mut issuer_copy = issuer.clone();
                 let mut path = String::new();
-                let mut recursion_list: Vec<String> = Vec::new();
+                let mut recursion_list: Vec<usize> = Vec::new();
                 let mut skip = false;
 
-                for related in &permutation {
+                for &related_id in &permutation {
+                    let related = self.labels[related_id];
                     if let Some(canonical_identifier) = self.canonical_issuer.get(related) {
                         path.push_str("_:");
                         path.push_str(canonical_identifier);
                     } else {
                         if !issuer_copy.has(related) {
-                            recursion_list.push(related.clone());
+                            recursion_list.push(related_id);
                         }
                         let issued = issuer_copy.issue(related);
                         path.push_str("_:");
@@ -272,7 +336,8 @@ impl Canonicalizer<'_> {
                 }
 
                 if !skip {
-                    for related in &recursion_list {
+                    for &related_id in &recursion_list {
+                        let related = self.labels[related_id];
                         let (hash, updated_issuer) =
                             self.hash_n_degree_quads(related, issuer_copy.clone(), depth + 1)?;
                         let issued = issuer_copy.issue(related);
@@ -316,48 +381,33 @@ impl Canonicalizer<'_> {
         // Step 6: hash the data and return the updated issuer.
         Ok((sha256_hex(data_to_hash.as_bytes()), issuer))
     }
-}
 
-/// Section 4.7 Hash Related Blank Node.
-fn hash_related_blank_node(
-    canonical_issuer: &IdentifierIssuer,
-    first_degree_hashes: &BTreeMap<String, String>,
-    related: &str,
-    quad: &Quad,
-    issuer: &IdentifierIssuer,
-    position: &str,
-) -> String {
-    let mut input = String::from(position);
-    if position != "g" {
-        input.push('<');
-        input.push_str(&quad.predicate);
-        input.push('>');
-    }
-    if let Some(identifier) = canonical_issuer.get(related) {
-        input.push_str("_:");
-        input.push_str(identifier);
-    } else if let Some(identifier) = issuer.get(related) {
-        input.push_str("_:");
-        input.push_str(identifier);
-    } else {
-        input.push_str(&first_degree_hashes[related]);
-    }
-    sha256_hex(input.as_bytes())
-}
-
-/// Labels of the blank nodes in `quad` (subject, object, graph), unique
-/// and in that order.
-fn quad_blank_labels(quad: &Quad) -> Vec<String> {
-    let mut labels: Vec<String> = Vec::new();
-    let components = [Some(&quad.subject), Some(&quad.object), quad.graph.as_ref()];
-    for component in components.into_iter().flatten() {
-        if let Term::BlankNode(label) = component {
-            if !labels.iter().any(|existing| existing == label) {
-                labels.push(label.clone());
-            }
+    /// Section 4.7 Hash Related Blank Node.
+    fn hash_related_blank_node(
+        &self,
+        related_id: usize,
+        quad: &Quad,
+        issuer: &IdentifierIssuer,
+        position: &str,
+    ) -> String {
+        let related = self.labels[related_id];
+        let mut input = String::from(position);
+        if position != "g" {
+            input.push('<');
+            input.push_str(&quad.predicate);
+            input.push('>');
         }
+        if let Some(identifier) = self.canonical_issuer.get(related) {
+            input.push_str("_:");
+            input.push_str(identifier);
+        } else if let Some(identifier) = issuer.get(related) {
+            input.push_str("_:");
+            input.push_str(identifier);
+        } else {
+            input.push_str(&self.first_degree_hashes[related_id]);
+        }
+        sha256_hex(input.as_bytes())
     }
-    labels
 }
 
 /// Replaces every blank node label in `quad` with its issued canonical

@@ -103,6 +103,10 @@ impl HashSink<'_> {
 
 impl Sink for HashSink<'_> {
     fn write(&mut self, bytes: &[u8]) {
+        if self.buffer.is_empty() && bytes.len() >= HASH_BUFFER {
+            self.hasher.update(bytes);
+            return;
+        }
         self.buffer.extend_from_slice(bytes);
         if self.buffer.len() >= HASH_BUFFER {
             self.flush();

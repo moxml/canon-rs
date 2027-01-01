@@ -18,7 +18,8 @@
 //! characters everywhere else; `xsd:string` literals omit the datatype
 //! IRI; every statement ends with ` .\n`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 
 use crate::error::{Error, Result};
 
@@ -118,9 +119,7 @@ impl NQuads {
     /// the issued identifiers map first.
     #[must_use]
     pub fn serialize(dataset: &Dataset) -> String {
-        let mut statements: Vec<String> = dataset.quads.iter().map(serialize_quad).collect();
-        statements.sort();
-        statements.concat()
+        serialize_quads(dataset.quads.iter())
     }
 
     /// Serializes one quad to a canonical N-Quads statement ending in
@@ -139,41 +138,116 @@ impl NQuads {
     }
 }
 
-/// Serializes a quad in canonical N-Quads form with blank node labels
-/// resolved by `resolve` (the returned label replaces the input label
-/// after `_:`). Used by the canonicalization hash algorithms to emit
-/// `_:a`/`_:z` placeholders.
-pub(super) fn serialize_quad_with(quad: &Quad, resolve: &dyn Fn(&str) -> String) -> String {
-    let mut out = String::new();
-    write_term_with(&quad.subject, resolve, &mut out);
+/// Writes `quad` in canonical N-Quads form, replacing every blank node
+/// label with `_:a` when it equals `reference` and `_:z` otherwise (the
+/// RDFC-1.0 Section 4.6 first-degree hash input).
+pub(super) fn write_quad_masked(quad: &Quad, reference: &str, out: &mut String) {
+    write_term_masked(&quad.subject, reference, out);
     out.push(' ');
-    write_iri(&quad.predicate, &mut out);
+    write_iri(&quad.predicate, out);
     out.push(' ');
-    write_term_with(&quad.object, resolve, &mut out);
+    write_term_masked(&quad.object, reference, out);
     if let Some(graph) = &quad.graph {
         out.push(' ');
-        write_term_with(graph, resolve, &mut out);
+        write_term_masked(graph, reference, out);
     }
     out.push_str(" .\n");
+}
+
+fn write_term_masked(term: &Term, reference: &str, out: &mut String) {
+    match term {
+        Term::BlankNode(label) => {
+            out.push_str("_:");
+            out.push_str(if label == reference { "a" } else { "z" });
+        }
+        other => write_term_plain(other, out),
+    }
+}
+
+/// Writes `quad` in canonical N-Quads form with every blank node label
+/// replaced by its issued canonical identifier.
+pub(super) fn write_quad_relabeled(
+    quad: &Quad,
+    issued: &BTreeMap<String, String>,
+    out: &mut String,
+) {
+    write_term_relabeled(&quad.subject, issued, out);
+    out.push(' ');
+    write_iri(&quad.predicate, out);
+    out.push(' ');
+    write_term_relabeled(&quad.object, issued, out);
+    if let Some(graph) = &quad.graph {
+        out.push(' ');
+        write_term_relabeled(graph, issued, out);
+    }
+    out.push_str(" .\n");
+}
+
+fn write_term_relabeled(term: &Term, issued: &BTreeMap<String, String>, out: &mut String) {
+    match term {
+        Term::BlankNode(label) => {
+            out.push_str("_:");
+            if let Some(canonical) = issued.get(label) {
+                out.push_str(canonical);
+            } else {
+                out.push_str(label);
+            }
+        }
+        other => write_term_plain(other, out),
+    }
+}
+
+/// Writes one quad in canonical form keeping its blank node labels.
+pub(super) fn write_quad_plain(quad: &Quad, out: &mut String) {
+    write_term_plain(&quad.subject, out);
+    out.push(' ');
+    write_iri(&quad.predicate, out);
+    out.push(' ');
+    write_term_plain(&quad.object, out);
+    if let Some(graph) = &quad.graph {
+        out.push(' ');
+        write_term_plain(graph, out);
+    }
+    out.push_str(" .\n");
+}
+
+/// Serializes quads into one sorted canonical N-Quads string, staging
+/// each statement in a single buffer and ordering byte ranges instead
+/// of allocating one `String` per statement.
+pub(super) fn serialize_quads<'a>(quads: impl Iterator<Item = &'a Quad>) -> String {
+    let mut buffer = String::new();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for quad in quads {
+        let start = buffer.len();
+        write_quad_plain(quad, &mut buffer);
+        ranges.push((start, buffer.len()));
+    }
+    ranges.sort_unstable_by(|left, right| buffer[left.0..left.1].cmp(&buffer[right.0..right.1]));
+    let mut out = String::with_capacity(buffer.len());
+    for (start, end) in ranges {
+        out.push_str(&buffer[start..end]);
+    }
     out
 }
 
 /// Serializes a quad in canonical N-Quads form keeping its labels.
 #[must_use]
 pub fn serialize_quad(quad: &Quad) -> String {
-    serialize_quad_with(quad, &|label: &str| label.to_string())
+    let mut out = String::new();
+    write_quad_plain(quad, &mut out);
+    out
 }
 
 fn write_term(term: &Term, out: &mut String) {
-    write_term_with(term, &|label: &str| label.to_string(), out);
+    write_term_plain(term, out);
 }
 
-fn write_term_with(term: &Term, resolve: &dyn Fn(&str) -> String, out: &mut String) {
+fn write_term_plain(term: &Term, out: &mut String) {
     match term {
         Term::Iri(iri) => write_iri(iri, out),
         Term::BlankNode(label) => {
             out.push_str("_:");
-            out.push_str(&resolve(label));
+            out.push_str(label);
         }
         Term::Literal(literal) => {
             out.push('"');
@@ -196,12 +270,27 @@ fn write_term_with(term: &Term, resolve: &dyn Fn(&str) -> String, out: &mut Stri
 /// other character is native.
 fn write_iri(iri: &str, out: &mut String) {
     out.push('<');
-    for ch in iri.chars() {
-        if is_iri_forbidden(ch) {
-            out.push_str(&format!("\\u{:04X}", ch as u32));
-        } else {
-            out.push(ch);
+    let bytes = iri.as_bytes();
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte <= 0x20
+            || matches!(
+                byte,
+                b'<' | b'>' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`' | b'\\'
+            )
+        {
+            if start < index {
+                out.push_str(&iri[start..index]);
+            }
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push_str("\\u00");
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+            start = index + 1;
         }
+    }
+    if start < bytes.len() {
+        out.push_str(&iri[start..]);
     }
     out.push('>');
 }
@@ -209,32 +298,66 @@ fn write_iri(iri: &str, out: &mut String) {
 /// Writes a literal lexical form in canonical N-Quads
 /// `STRING_LITERAL_QUOTE` form (RDFC-1.0 Appendix A).
 fn write_literal_lexical(lexical: &str, out: &mut String) {
-    for ch in lexical.chars() {
-        match ch {
-            '\u{0008}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            ch if must_uchar(ch) => out.push_str(&format!("\\u{:04X}", ch as u32)),
-            ch => out.push(ch),
+    let bytes = lexical.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let replacement = match byte {
+            0x08 => Some("\\b"),
+            0x09 => Some("\\t"),
+            0x0a => Some("\\n"),
+            0x0c => Some("\\f"),
+            0x0d => Some("\\r"),
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            _ => None,
+        };
+        if let Some(replacement) = replacement {
+            if start < index {
+                out.push_str(&lexical[start..index]);
+            }
+            out.push_str(replacement);
+            start = index + 1;
+            index += 1;
+            continue;
         }
+        if byte <= 0x1f || byte == 0x7f {
+            if start < index {
+                out.push_str(&lexical[start..index]);
+            }
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push_str("\\u00");
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+            start = index + 1;
+            index += 1;
+            continue;
+        }
+        // U+FFFE / U+FFFF (the XML 1.1 non-characters) are the only
+        // non-ASCII UCHAR escapes (EF BF BE / EF BF BF).
+        if byte == 0xEF
+            && index + 2 < bytes.len()
+            && bytes[index + 1] == 0xBF
+            && (bytes[index + 2] == 0xBE || bytes[index + 2] == 0xBF)
+        {
+            if start < index {
+                out.push_str(&lexical[start..index]);
+            }
+            out.push_str(if bytes[index + 2] == 0xBE {
+                "\\uFFFE"
+            } else {
+                "\\uFFFF"
+            });
+            start = index + 3;
+            index += 3;
+            continue;
+        }
+        index += 1;
     }
-}
-
-/// True for characters that must be written as `UCHAR` inside a literal:
-/// `U+0000..=U+0007`, `U+000B`, `U+000E..=U+001F`, `U+007F` and the
-/// XML 1.1 non-characters `U+FFFE`/`U+FFFF`.
-fn must_uchar(ch: char) -> bool {
-    let code = ch as u32;
-    code <= 0x07
-        || code == 0x0B
-        || (0x0E..=0x1F).contains(&code)
-        || code == 0x7F
-        || code == 0xFFFE
-        || code == 0xFFFF
+    if start < bytes.len() {
+        out.push_str(&lexical[start..]);
+    }
 }
 
 /// True for characters not allowed literally in an `IRIREF`.
@@ -244,7 +367,11 @@ fn is_iri_forbidden(ch: char) -> bool {
 
 fn parse_dataset(input: &str) -> Result<Dataset> {
     let mut quads: Vec<Quad> = Vec::new();
-    let mut seen: HashSet<Quad> = HashSet::new();
+    // Deduplicate by hash against the stored quads instead of cloning
+    // every parsed quad into a HashSet entry; exact equality still
+    // decides collisions.
+    let mut first_by_hash: HashMap<u64, usize> = HashMap::new();
+    let mut overflow: HashMap<u64, Vec<usize>> = HashMap::new();
     let bytes = input.as_bytes();
     let mut pos = 0usize;
     let mut line_number = 0usize;
@@ -256,7 +383,21 @@ fn parse_dataset(input: &str) -> Result<Dataset> {
         let line = &input[pos..end];
         line_number += 1;
         if let Some(quad) = parse_line(line, line_number)? {
-            if seen.insert(quad.clone()) {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            quad.hash(&mut hasher);
+            let hash = hasher.finish();
+            let duplicate = if let Some(&first) = first_by_hash.get(&hash) {
+                quads[first] == quad
+                    || overflow
+                        .get(&hash)
+                        .is_some_and(|bucket| bucket.iter().any(|&index| quads[index] == quad))
+            } else {
+                false
+            };
+            if !duplicate {
+                if let Some(&first) = first_by_hash.get(&hash) {
+                    overflow.entry(hash).or_default().push(first);
+                }
                 if quads.len() >= MAX_QUADS {
                     return Err(Error::SizeLimitExceeded {
                         kind: "rdfc_quads".to_string(),
@@ -264,6 +405,7 @@ fn parse_dataset(input: &str) -> Result<Dataset> {
                         limit: MAX_QUADS,
                     });
                 }
+                first_by_hash.insert(hash, quads.len());
                 quads.push(quad);
             }
         }
@@ -436,7 +578,50 @@ impl<'a> LineParser<'a> {
     fn parse_iri_ref(&mut self) -> Result<String> {
         debug_assert_eq!(self.peek(), Some('<'));
         self.pos += 1;
-        let mut iri = String::new();
+        // Fast byte scan for the backslash-free IRI (the common case):
+        // the forbidden characters are all ASCII, so a slice copy
+        // replaces the per-char push loop.
+        let line = self.line;
+        let bytes = line.as_bytes();
+        let start = self.pos;
+        let mut index = start;
+        let mut escaped = false;
+        let mut close = None;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'>' {
+                close = Some(index);
+                break;
+            }
+            if byte == b'\\' {
+                escaped = true;
+                break;
+            }
+            if byte <= 0x20 || matches!(byte, b'<' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`') {
+                self.pos = index;
+                let ch = line[index..].chars().next().expect("valid UTF-8 boundary");
+                return Err(self.error(format!(
+                    "invalid character U+{:04X} in IRI (use a \\u escape)",
+                    ch as u32
+                )));
+            }
+            index += 1;
+        }
+        if let Some(end) = close {
+            let iri = &line[start..end];
+            self.pos = end + 1;
+            if let Some(reason) = absolute_iri_problem(iri) {
+                return Err(self.error(format!("invalid IRI <{iri}>: {reason}")));
+            }
+            return Ok(iri.to_string());
+        }
+        let mut iri = if escaped {
+            self.pos = index;
+            line[start..index].to_string()
+        } else {
+            self.pos = bytes.len();
+            String::new()
+        };
         loop {
             let Some(ch) = self.peek() else {
                 return Err(self.error("unterminated IRI: expected '>'"));
@@ -501,67 +686,95 @@ impl<'a> LineParser<'a> {
     fn parse_literal(&mut self) -> Result<Literal> {
         debug_assert_eq!(self.peek(), Some('"'));
         self.pos += 1;
-        let mut lexical_form = String::new();
-        loop {
-            let Some(ch) = self.peek() else {
-                return Err(self.error("unterminated string literal: expected '\"'"));
-            };
-            match ch {
-                '"' => {
-                    self.pos += 1;
-                    break;
-                }
-                '\\' => {
-                    self.pos += 1;
-                    match self.peek() {
-                        Some('t') => {
-                            self.pos += 1;
-                            lexical_form.push('\t');
+        let line = self.line;
+        let bytes = line.as_bytes();
+        let start = self.pos;
+        let mut index = start;
+        let mut escaped = false;
+        let mut close = None;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'"' {
+                close = Some(index);
+                break;
+            }
+            if byte == b'\\' {
+                escaped = true;
+                break;
+            }
+            index += 1;
+        }
+        let mut lexical_form;
+        if let Some(end) = close {
+            lexical_form = line[start..end].to_string();
+            self.pos = end + 1;
+        } else if escaped {
+            lexical_form = line[start..index].to_string();
+            self.pos = index;
+            loop {
+                let Some(ch) = self.peek() else {
+                    return Err(self.error("unterminated string literal: expected '\"'"));
+                };
+                match ch {
+                    '"' => {
+                        self.pos += 1;
+                        break;
+                    }
+                    '\\' => {
+                        self.pos += 1;
+                        match self.peek() {
+                            Some('t') => {
+                                self.pos += 1;
+                                lexical_form.push('\t');
+                            }
+                            Some('b') => {
+                                self.pos += 1;
+                                lexical_form.push('\u{0008}');
+                            }
+                            Some('n') => {
+                                self.pos += 1;
+                                lexical_form.push('\n');
+                            }
+                            Some('r') => {
+                                self.pos += 1;
+                                lexical_form.push('\r');
+                            }
+                            Some('f') => {
+                                self.pos += 1;
+                                lexical_form.push('\u{000C}');
+                            }
+                            Some('"') => {
+                                self.pos += 1;
+                                lexical_form.push('"');
+                            }
+                            Some('\'') => {
+                                self.pos += 1;
+                                lexical_form.push('\'');
+                            }
+                            Some('\\') => {
+                                self.pos += 1;
+                                lexical_form.push('\\');
+                            }
+                            Some('u') | Some('U') => {
+                                lexical_form.push(self.parse_uchar_escape()?);
+                            }
+                            Some(other) => {
+                                return Err(self.error(format!(
+                                    "invalid escape '\\{other}' in string literal"
+                                )));
+                            }
+                            None => return Err(self.error("unterminated escape sequence")),
                         }
-                        Some('b') => {
-                            self.pos += 1;
-                            lexical_form.push('\u{0008}');
-                        }
-                        Some('n') => {
-                            self.pos += 1;
-                            lexical_form.push('\n');
-                        }
-                        Some('r') => {
-                            self.pos += 1;
-                            lexical_form.push('\r');
-                        }
-                        Some('f') => {
-                            self.pos += 1;
-                            lexical_form.push('\u{000C}');
-                        }
-                        Some('"') => {
-                            self.pos += 1;
-                            lexical_form.push('"');
-                        }
-                        Some('\'') => {
-                            self.pos += 1;
-                            lexical_form.push('\'');
-                        }
-                        Some('\\') => {
-                            self.pos += 1;
-                            lexical_form.push('\\');
-                        }
-                        Some('u') | Some('U') => {
-                            lexical_form.push(self.parse_uchar_escape()?);
-                        }
-                        Some(other) => {
-                            return Err(
-                                self.error(format!("invalid escape '\\{other}' in string literal"))
-                            );
-                        }
-                        None => return Err(self.error("unterminated escape sequence")),
+                    }
+                    ch => {
+                        self.pos += ch.len_utf8();
+                        lexical_form.push(ch);
                     }
                 }
-                ch => {
-                    self.pos += ch.len_utf8();
-                    lexical_form.push(ch);
-                }
             }
+        } else {
+            self.pos = bytes.len();
+            return Err(self.error("unterminated string literal: expected '\"'"));
         }
         let after_quote = self.pos;
         self.skip_horizontal_ws();

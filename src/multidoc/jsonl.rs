@@ -36,39 +36,67 @@ fn record_error(line: usize, error: Error) -> Error {
     }
 }
 
-/// Canonicalizes one raw record (no line terminator). A trailing `\r`
-/// (the `\r` of a CRLF line ending) is stripped before parsing.
-fn canonicalize_record(raw: &[u8], line: usize) -> Result<String> {
+/// Enforces the record-count ceiling for a 1-based line number.
+fn check_record_limit(line: usize) -> Result<()> {
+    if line > MAX_RECORDS {
+        return Err(Error::SizeLimitExceeded {
+            kind: "jsonl_lines".to_string(),
+            actual: line,
+            limit: MAX_RECORDS,
+        });
+    }
+    Ok(())
+}
+
+/// Canonicalizes one raw record (no line terminator) into a reusable
+/// buffer. A trailing `\r` (the `\r` of a CRLF line ending) is stripped
+/// before parsing.
+fn canonicalize_record_into(
+    raw: &[u8],
+    line: usize,
+    out: &mut String,
+    scratch: &mut jcs::JsonCanonicalScratch,
+) -> Result<()> {
     let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
     let text = std::str::from_utf8(raw).map_err(|_| Error::JsonlParse {
         line,
         message: "invalid UTF-8 in JSON Lines input".to_string(),
     })?;
-    jcs::canonicalize(text).map_err(|error| record_error(line, error))
+    jcs::canonicalize_into_with_scratch(text, out, scratch)
+        .map_err(|error| record_error(line, error))
+}
+
+/// Iterates the input's lines as `(1-based line number, raw record
+/// without the line terminator)`.
+fn records(input: &str) -> impl Iterator<Item = (usize, &str)> {
+    input
+        .split_inclusive('\n')
+        .enumerate()
+        .map(|(index, piece)| {
+            let raw = piece.strip_suffix('\n').unwrap_or(piece);
+            (index + 1, raw)
+        })
 }
 
 /// Canonicalizes every record of `input` (one per line) into its JCS
 /// form, in canonical order (input order, or bytewise sorted when
 /// `options.sorted`).
-fn canonical_records(input: &str, options: &JsonlOptions) -> Result<Vec<String>> {
-    let mut records = Vec::new();
-    for (index, piece) in input.split_inclusive('\n').enumerate() {
-        let line = index + 1;
-        if line > MAX_RECORDS {
-            return Err(Error::SizeLimitExceeded {
-                kind: "jsonl_lines".to_string(),
-                actual: line,
-                limit: MAX_RECORDS,
-            });
-        }
-        let raw = piece.strip_suffix('\n').unwrap_or(piece);
-        let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        records.push(jcs::canonicalize(raw).map_err(|error| record_error(line, error))?);
+fn canonical_records(
+    input: &str,
+    options: &JsonlOptions,
+    scratch: &mut jcs::JsonCanonicalScratch,
+) -> Result<Vec<String>> {
+    let mut records_out = Vec::new();
+    let mut record = String::new();
+    for (line, raw) in records(input) {
+        check_record_limit(line)?;
+        canonicalize_record_into(raw.as_bytes(), line, &mut record, scratch)?;
+        records_out.push(std::mem::take(&mut record));
     }
     if options.sorted {
-        records.sort();
+        records_out.sort();
     }
-    Ok(records)
+    Ok(records_out)
 }
 
 /// SHA-256 hex of the canonical records joined by `\n` without the
@@ -104,10 +132,20 @@ pub fn canonical_form(input: &str) -> Result<String> {
 ///
 /// As [`canonical_form`].
 pub fn canonical_form_with(input: &str, options: &JsonlOptions) -> Result<String> {
-    let records = canonical_records(input, options)?;
-    let mut out = String::new();
-    for record in &records {
-        out.push_str(record);
+    let mut out = String::with_capacity(input.len());
+    let mut scratch = jcs::JsonCanonicalScratch::default();
+    if options.sorted {
+        for record in &canonical_records(input, options, &mut scratch)? {
+            out.push_str(record);
+            out.push('\n');
+        }
+        return Ok(out);
+    }
+    let mut record = String::new();
+    for (line, raw) in records(input) {
+        check_record_limit(line)?;
+        canonicalize_record_into(raw.as_bytes(), line, &mut record, &mut scratch)?;
+        out.push_str(&record);
         out.push('\n');
     }
     Ok(out)
@@ -132,7 +170,26 @@ pub fn canonical_digest(input: &str) -> Result<String> {
 ///
 /// As [`canonical_form`].
 pub fn canonical_digest_with(input: &str, options: &JsonlOptions) -> Result<String> {
-    Ok(digest_records(&canonical_records(input, options)?))
+    let mut scratch = jcs::JsonCanonicalScratch::default();
+    if options.sorted {
+        return Ok(digest_records(&canonical_records(
+            input,
+            options,
+            &mut scratch,
+        )?));
+    }
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    let mut record = String::new();
+    for (index, (line, raw)) in records(input).enumerate() {
+        check_record_limit(line)?;
+        canonicalize_record_into(raw.as_bytes(), line, &mut record, &mut scratch)?;
+        if index > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(record.as_bytes());
+    }
+    Ok(crate::util::hex_encode(&hasher.finalize()))
 }
 
 /// Per-record SHA-256 hex digests of the canonical JSON records (no
@@ -154,10 +211,21 @@ pub fn digests(input: &str) -> Result<Vec<String>> {
 ///
 /// As [`canonical_form`].
 pub fn digests_with(input: &str, options: &JsonlOptions) -> Result<Vec<String>> {
-    Ok(canonical_records(input, options)?
-        .iter()
-        .map(|record| sha256_hex(record.as_bytes()))
-        .collect())
+    let mut scratch = jcs::JsonCanonicalScratch::default();
+    if options.sorted {
+        return Ok(canonical_records(input, options, &mut scratch)?
+            .iter()
+            .map(|record| sha256_hex(record.as_bytes()))
+            .collect());
+    }
+    let mut out = Vec::new();
+    let mut record = String::new();
+    for (line, raw) in records(input) {
+        check_record_limit(line)?;
+        canonicalize_record_into(raw.as_bytes(), line, &mut record, &mut scratch)?;
+        out.push(sha256_hex(record.as_bytes()));
+    }
+    Ok(out)
 }
 
 /// True when two JSON Lines streams are equivalent: the same canonical
@@ -178,7 +246,9 @@ pub fn equivalent(first: &str, second: &str) -> Result<bool> {
 ///
 /// As [`equivalent`].
 pub fn equivalent_with(first: &str, second: &str, options: &JsonlOptions) -> Result<bool> {
-    Ok(canonical_records(first, options)? == canonical_records(second, options)?)
+    let mut scratch = jcs::JsonCanonicalScratch::default();
+    Ok(canonical_records(first, options, &mut scratch)?
+        == canonical_records(second, options, &mut scratch)?)
 }
 
 /// What the streaming JSON Lines engine writes.
@@ -199,9 +269,27 @@ struct JsonlEngine {
     sorted: bool,
     output: JsonlOutput,
     pending: Vec<u8>,
+    record: String,
+    scratch: jcs::JsonCanonicalScratch,
     line: usize,
     emitted: usize,
     records: Vec<String>,
+}
+
+fn emit_record(output: JsonlOutput, emitted: &mut usize, record: &str, sink: &mut dyn Sink) {
+    match output {
+        JsonlOutput::Canonical => {
+            sink.write(record.as_bytes());
+            sink.write(b"\n");
+        }
+        JsonlOutput::Digest => {
+            if *emitted > 0 {
+                sink.write(b"\n");
+            }
+            sink.write(record.as_bytes());
+        }
+    }
+    *emitted += 1;
 }
 
 impl JsonlEngine {
@@ -210,6 +298,8 @@ impl JsonlEngine {
             sorted: options.sorted,
             output,
             pending: Vec::new(),
+            record: String::new(),
+            scratch: jcs::JsonCanonicalScratch::default(),
             line: 0,
             emitted: 0,
             records: Vec::new(),
@@ -229,36 +319,14 @@ impl JsonlEngine {
         Ok(())
     }
 
-    fn emit(&mut self, record: &str, sink: &mut dyn Sink) {
-        match self.output {
-            JsonlOutput::Canonical => {
-                sink.write(record.as_bytes());
-                sink.write(b"\n");
-            }
-            JsonlOutput::Digest => {
-                if self.emitted > 0 {
-                    sink.write(b"\n");
-                }
-                sink.write(record.as_bytes());
-            }
-        }
-        self.emitted += 1;
-    }
-
     fn process_line(&mut self, raw: &[u8], sink: &mut dyn Sink) -> Result<()> {
         self.line += 1;
-        if self.line > MAX_RECORDS {
-            return Err(Error::SizeLimitExceeded {
-                kind: "jsonl_lines".to_string(),
-                actual: self.line,
-                limit: MAX_RECORDS,
-            });
-        }
-        let record = canonicalize_record(raw, self.line)?;
+        check_record_limit(self.line)?;
+        canonicalize_record_into(raw, self.line, &mut self.record, &mut self.scratch)?;
         if self.sorted {
-            self.records.push(record);
+            self.records.push(self.record.clone());
         } else {
-            self.emit(&record, sink);
+            emit_record(self.output, &mut self.emitted, &self.record, sink);
         }
         Ok(())
     }
@@ -269,9 +337,18 @@ impl StreamEngine for JsonlEngine {
         let mut rest = chunk;
         while let Some(position) = rest.iter().position(|&byte| byte == b'\n') {
             let (segment, after) = rest.split_at(position);
-            self.push_pending(segment)?;
-            let line = std::mem::take(&mut self.pending);
-            self.process_line(&line, sink)?;
+            if self.pending.is_empty() {
+                // The whole record lies inside this chunk: canonicalize
+                // it straight from the input slice, no line copy.
+                self.process_line(segment, sink)?;
+            } else {
+                self.push_pending(segment)?;
+                let mut line = std::mem::take(&mut self.pending);
+                let result = self.process_line(&line, sink);
+                line.clear();
+                self.pending = line;
+                result?;
+            }
             rest = &after[1..];
         }
         self.push_pending(rest)
@@ -279,14 +356,17 @@ impl StreamEngine for JsonlEngine {
 
     fn finish(&mut self, sink: &mut dyn Sink) -> Result<()> {
         if !self.pending.is_empty() {
-            let line = std::mem::take(&mut self.pending);
-            self.process_line(&line, sink)?;
+            let mut line = std::mem::take(&mut self.pending);
+            let result = self.process_line(&line, sink);
+            line.clear();
+            self.pending = line;
+            result?;
         }
         if self.sorted {
             let mut records = std::mem::take(&mut self.records);
             records.sort();
             for record in &records {
-                self.emit(record, sink);
+                emit_record(self.output, &mut self.emitted, record, sink);
             }
         }
         Ok(())
