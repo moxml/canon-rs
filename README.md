@@ -1648,6 +1648,48 @@ canon-wasi/tests/smoke.sh canon-wasi/target/wasm32-wasip1/release/canon-wasi.was
 under wasmtime (same corpus goldens as the C smoke test), and attaches
 `canon-wasi-<version>.wasm` to every GitHub release.
 
+## Conformance report
+
+The crate ships a `moxml-conformance-adapter/1` adapter binary,
+`canon-conformance-adapter` (`src/bin/canon-conformance-adapter.rs`),
+wrapping the canon-rs public API. It speaks newline-delimited JSON-RPC
+2.0 (`initialize`, `execute`, `shutdown`) on stdin/stdout and declares
+only the capabilities the runtime actually holds — operations, formats,
+specs, the streaming digest lane, XPath node-set selection and the
+enforced hazard classes. Cases that require an unimplemented capability
+(such as `format/package`, `profile/spec-bytes` or
+`hazard/stream-buffer`) are therefore reported as capability skips
+rather than false passes or failures.
+
+The corpus is pinned at the same ref as the other corpus inputs
+(`CONFORMANCE_REF=e4b9895e5ff141adb0cdfefe66f39f139f126d13`, corpus
+0.1.0, digest
+`sha256:f3a1dbb5c13f1cb419d6fc6b17554cd36a6c1a3fcaf7fea17f920615bb5add1b`,
+947 cases). `scripts/fetch-conformance-corpus.sh` downloads the pinned
+tarball into the gitignored `vendor/conformance/`, validates it with
+the corpus runner and keeps it only when the corpus digest matches the
+pin.
+
+```bash
+bash scripts/fetch-conformance-corpus.sh
+cargo build --release --features vendored --bin canon-conformance-adapter
+python3 vendor/conformance/tools/conformance_runner.py \
+  --corpus vendor/conformance run \
+  --adapter "./target/release/canon-conformance-adapter" \
+  --corpus-commit "$GITHUB_SHA" \
+  --out conformance-report.json
+python3 vendor/conformance/tools/verify_report.py conformance-report.json \
+  --corpus vendor/conformance
+```
+
+`.github/workflows/conformance-report.yml` runs the pinned-corpus report
+on every push to `main`, pull request and `workflow_dispatch` and
+uploads `conformance-report.json` as the `conformance-report` artifact.
+`release.yml` runs the same report job and gates publishing on it
+(`publish` `needs: conformance-report`): the crate is not published
+(including `dry_run` dispatches) unless the report verifies with zero
+failed cases.
+
 ## Development
 
 Three build lanes, all exercised by
