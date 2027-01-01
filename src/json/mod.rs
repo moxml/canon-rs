@@ -1,5 +1,6 @@
 //! JSON value model, RFC 8259 parser, and the RFC 8785 JCS canonical form.
 
+pub(crate) mod canonical;
 mod compare;
 pub(crate) mod jcs;
 mod parser;

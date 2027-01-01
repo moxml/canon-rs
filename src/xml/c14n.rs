@@ -67,7 +67,6 @@ impl ExclusiveC14nOptions {
 /// canonicalization refusals.
 pub fn canonicalize(xml: &str, with_comments: bool) -> Result<String> {
     let doc = parse_c14n_data_model(xml)?;
-    validate_namespaces(&doc)?;
     c14n_canonicalize_with_comments(&doc, C14NVersion::V11, with_comments)
         .map_err(|error| Error::C14n(error.to_string()))
 }
@@ -110,7 +109,6 @@ pub fn canonicalize_exclusive_with(xml: &str, options: &ExclusiveC14nOptions) ->
 /// canonicalization refusals.
 pub fn canonicalize_subset(xml: &str, xpath: &str, with_comments: bool) -> Result<String> {
     let doc = parse_c14n_data_model(xml)?;
-    validate_namespaces(&doc)?;
     // The data-model parse already dropped the ignorable blank runs
     // (the same per-element classification Ruby's reference model
     // applies via WhitespacePolicy.prune_ignorable_blanks); the
@@ -422,9 +420,11 @@ fn document_level_nodes_participate(doc: &Document, with_comments: bool) -> bool
 
 /// Parses XML for the inclusive C14N lanes and applies canon's
 /// per-element blank-run classification (mirroring Ruby canon's
-/// `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks`): the parse
-/// keeps every text node (no engine parse flag), and one tree pass
-/// drops the blank runs that are formatting between elements.
+/// `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks`) together
+/// with the relative-namespace refusal in a single allocation-free
+/// tree walk: the parse keeps every text node (no engine parse flag),
+/// and one pass drops the blank runs that are formatting between
+/// elements.
 ///
 /// The classification is owned here rather than delegated to the
 /// engine's `DROP_WS_TEXT` flag: engine main makes `DROP_WS_TEXT`
@@ -433,29 +433,14 @@ fn document_level_nodes_participate(doc: &Document, with_comments: bool) -> bool
 /// identically on every engine version.
 fn parse_c14n_data_model(xml: &str) -> Result<Document> {
     let doc = parse_c14n_document(xml, 0)?;
-    prune_ignorable_blanks(&doc)?;
-    Ok(doc)
-}
-
-/// Ruby `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks` (with
-/// libxml2 areBlanks `xml:space` handling): drop the whitespace-only
-/// non-CDATA text nodes that are indentation between elements.
-///
-/// A blank text node survives when it is the element's only child (a
-/// whitespace-only leaf such as `<spec>\n</spec>`), when its
-/// immediately preceding kept sibling is a text node, when the
-/// element's first kept child is a text node (libxml2 `areBlanks`'
-/// last-child-text / first-child-text mixed-content checks), or when
-/// the element inherits `xml:space="preserve"` (suspended until a
-/// descendant sets `xml:space="default"`). A CDATA section is literal
-/// content, never a blank-run candidate, and never counts as a text
-/// node for the two text checks. Document-level children are not
-/// pruned (the data model carries no root text children).
-fn prune_ignorable_blanks(doc: &Document) -> Result<()> {
     if let Some(root) = doc.root() {
-        prune_element_blanks(&root, false)?;
+        // A document whose source text has no `xmlns` cannot carry a
+        // namespace declaration, so the namespace refusal is a no-op
+        // there.
+        let validate = xml.contains("xmlns");
+        prune_and_validate_element(&root, false, validate)?;
     }
-    Ok(())
+    Ok(doc)
 }
 
 /// Effective `xml:space` state for one element: `xml:space="preserve"`
@@ -464,6 +449,14 @@ fn prune_ignorable_blanks(doc: &Document) -> Result<()> {
 /// inherits the ancestor state (`xml:space` is an XML-namespace
 /// attribute, matched by namespace URI and local name).
 fn element_preserves_space(element: &Element<'_>, inherited: bool) -> Result<bool> {
+    // Most elements carry no `space`-named attribute at all; the raw
+    // attribute iterator settles that without the batched snapshot.
+    let maybe_space = element
+        .attributes()
+        .any(|(name, _)| name == "space" || name.ends_with(":space"));
+    if !maybe_space {
+        return Ok(inherited);
+    }
     let rows = element
         .attribute_rows()
         .map_err(|error| Error::C14n(error.to_string()))?;
@@ -487,24 +480,53 @@ fn element_preserves_space(element: &Element<'_>, inherited: bool) -> Result<boo
     Ok(inherited)
 }
 
-fn prune_element_blanks(element: &Element<'_>, inherited_preserve: bool) -> Result<()> {
-    let preserve = element_preserves_space(element, inherited_preserve)?;
-    let children: Vec<Node<'_>> = element.child_nodes().collect();
-    if children.is_empty() {
-        return Ok(());
+/// One tree pass: refuses relative namespace URIs (when `validate`)
+/// and drops the whitespace-only text runs that are indentation
+/// between elements, following Ruby
+/// `Canon::Xml::WhitespacePolicy.prune_ignorable_blanks` (libxml2
+/// areBlanks).
+///
+/// A blank text node survives when it is the element's only child (a
+/// whitespace-only leaf such as `<spec>\n</spec>`), when its
+/// immediately preceding kept sibling is a text node, when the
+/// element's first kept child is a text node (libxml2 `areBlanks`'
+/// last-child-text / first-child-text mixed-content checks), or when
+/// the element inherits `xml:space="preserve"` (suspended until a
+/// descendant sets `xml:space="default"`). A CDATA section is literal
+/// content, never a blank-run candidate, and never counts as a text
+/// node for the two text checks. Document-level children are not
+/// pruned (the data model carries no root text children).
+fn prune_and_validate_element(
+    element: &Element<'_>,
+    inherited_preserve: bool,
+    validate: bool,
+) -> Result<()> {
+    if validate {
+        for decl in element.namespace_declarations() {
+            if decl.uri.is_empty() || has_uri_scheme(decl.uri) {
+                continue;
+            }
+            return Err(Error::XmlRelativeNamespaceUri(decl.uri.to_string()));
+        }
     }
+    let preserve = element_preserves_space(element, inherited_preserve)?;
+    let Some(first) = element.as_node().children().next() else {
+        return Ok(());
+    };
+    let only_child = first.next_sibling().is_none();
     let mut first_text = false;
     let mut prev_text = false;
     let mut kept_any = false;
-    let only_child = children.len() == 1;
-    for child in children {
+    let mut current = Some(first);
+    while let Some(child) = current {
+        current = child.next_sibling();
         let text_child = match child.kind() {
             NodeKind::Text => {
                 let content = child.text().unwrap_or_default();
                 // Ruby WhitespacePolicy::SAX_DROPPED: /[ \t\r\n]*/.
                 let blank = content
-                    .chars()
-                    .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+                    .bytes()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
                 if blank && !preserve && !(only_child || prev_text || first_text) {
                     child
                         .remove()
@@ -515,7 +537,7 @@ fn prune_element_blanks(element: &Element<'_>, inherited_preserve: bool) -> Resu
             }
             NodeKind::Element => {
                 if let Some(child_element) = child.element() {
-                    prune_element_blanks(&child_element, preserve)?;
+                    prune_and_validate_element(&child_element, preserve, validate)?;
                 }
                 false
             }

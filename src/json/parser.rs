@@ -208,11 +208,15 @@ impl<'a> Parser<'a> {
         if self.pos + 4 > self.bytes.len() {
             return Err(self.error("incomplete unicode escape"));
         }
-        let slice = &self.input[self.pos..self.pos + 4];
-        let value =
-            u16::from_str_radix(slice, 16).map_err(|_| self.error("invalid unicode escape"))?;
-        if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(self.error("invalid unicode escape"));
+        let mut value = 0u16;
+        for &byte in &self.bytes[self.pos..self.pos + 4] {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => return Err(self.error("invalid unicode escape")),
+            };
+            value = value * 16 + u16::from(digit);
         }
         self.pos += 4;
         Ok(value)

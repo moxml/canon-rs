@@ -76,12 +76,15 @@ impl LeptrisSaxEventRecord {
     }
 
     /// The start-element attribute pairs in source order, namespace
-    /// declarations inline (the recorder packs `name\0value\0…`).
-    pub(crate) fn attributes<'a>(&self, arena: &'a [u8]) -> Vec<(&'a [u8], &'a [u8])> {
-        let mut out = Vec::with_capacity(self.attr_count as usize);
+    /// declarations inline (the recorder packs `name\0value\0…`),
+    /// appended to a caller-owned vector so repeated elements reuse
+    /// one allocation.
+    pub(crate) fn attributes<'a>(&self, arena: &'a [u8], out: &mut Vec<(&'a [u8], &'a [u8])>) {
+        out.clear();
         if self.attr_count == 0 {
-            return out;
+            return;
         }
+        out.reserve(self.attr_count as usize);
         let mut pos = self.attrs_off as usize;
         for _ in 0..self.attr_count {
             let Some(name) = next_arena_string(arena, &mut pos) else {
@@ -92,7 +95,6 @@ impl LeptrisSaxEventRecord {
             };
             out.push((name, value));
         }
-        out
     }
 }
 

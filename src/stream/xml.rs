@@ -122,11 +122,19 @@ enum TextNode {
     Pending(Vec<u8>),
 }
 
+/// Saved outer scope state and the bindings this element changed, so
+/// closing the element can restore the in-scope namespace map in place
+/// without cloning it per element.
+struct ScopeFrame {
+    previous_depth: usize,
+    undo: Vec<(String, Option<String>)>,
+}
+
 struct C14nWriter {
     with_comments: bool,
     scope: HashMap<String, String>,
     scope_depth: usize,
-    scope_stack: Vec<(usize, HashMap<String, String>)>,
+    scope_frames: Vec<ScopeFrame>,
     depth: usize,
     first_text: Vec<bool>,
     prev_text: Vec<bool>,
@@ -147,7 +155,7 @@ impl C14nWriter {
             with_comments,
             scope,
             scope_depth: 0,
-            scope_stack: Vec::new(),
+            scope_frames: Vec::new(),
             depth: 0,
             first_text: Vec::new(),
             prev_text: Vec::new(),
@@ -211,9 +219,18 @@ impl C14nWriter {
         self.has_children.pop();
         self.space_preserve.pop();
         if self.scope_depth == self.depth {
-            if let Some((scope_depth, scope)) = self.scope_stack.pop() {
-                self.scope_depth = scope_depth;
-                self.scope = scope;
+            if let Some(frame) = self.scope_frames.pop() {
+                for (prefix, previous) in frame.undo.into_iter().rev() {
+                    match previous {
+                        Some(value) => {
+                            self.scope.insert(prefix, value);
+                        }
+                        None => {
+                            self.scope.remove(&prefix);
+                        }
+                    }
+                }
+                self.scope_depth = frame.previous_depth;
             }
         }
         self.depth -= 1;
@@ -403,9 +420,16 @@ impl C14nWriter {
 
     #[allow(clippy::too_many_lines)]
     fn write_attributed_tag(&mut self, name: &str, attributes: &[(&str, &str)]) {
-        let inherited = self.scope.clone();
-        let mut declarations: Vec<(String, String)> = Vec::new();
-        let mut regular: Vec<(&str, &str)> = Vec::new();
+        // The common element has a handful of unqualified attributes and
+        // no namespace declarations: keep both lists on the stack and
+        // never clone the in-scope namespace map.
+        const INLINE_ATTRS: usize = 8;
+        let mut decl_small = [("", ""); INLINE_ATTRS];
+        let mut decl_len = 0usize;
+        let mut decl_overflow: Vec<(&str, &str)> = Vec::new();
+        let mut reg_small = [("", ""); INLINE_ATTRS];
+        let mut reg_len = 0usize;
+        let mut reg_overflow: Vec<(&str, &str)> = Vec::new();
         let mut plain = true;
         let mut sorted = true;
         let mut previous: Option<&str> = None;
@@ -416,10 +440,30 @@ impl C14nWriter {
                 } else {
                     &attr_name[6..]
                 };
-                if let Some(existing) = declarations.iter_mut().find(|(p, _)| p == prefix) {
-                    existing.1 = value.to_string();
-                } else {
-                    declarations.push((prefix.to_string(), value.to_string()));
+                let mut updated = false;
+                for slot in &mut decl_small[..decl_len] {
+                    if slot.0 == prefix {
+                        slot.1 = value;
+                        updated = true;
+                        break;
+                    }
+                }
+                if !updated {
+                    for slot in &mut decl_overflow {
+                        if slot.0 == prefix {
+                            slot.1 = value;
+                            updated = true;
+                            break;
+                        }
+                    }
+                }
+                if !updated {
+                    if decl_len < INLINE_ATTRS {
+                        decl_small[decl_len] = (prefix, value);
+                        decl_len += 1;
+                    } else {
+                        decl_overflow.push((prefix, value));
+                    }
                 }
             } else {
                 if plain {
@@ -433,31 +477,73 @@ impl C14nWriter {
                         }
                     }
                 }
-                regular.push((attr_name, value));
+                if reg_len < INLINE_ATTRS {
+                    reg_small[reg_len] = (attr_name, value);
+                    reg_len += 1;
+                } else {
+                    reg_overflow.push((attr_name, value));
+                }
             }
         }
-        let mut scope = inherited.clone();
-        let mut rendered: Vec<(String, String)> = Vec::new();
+        let merged_declarations;
+        let declarations: &[(&str, &str)] = if decl_overflow.is_empty() {
+            &decl_small[..decl_len]
+        } else {
+            let mut merged = Vec::with_capacity(decl_len + decl_overflow.len());
+            merged.extend_from_slice(&decl_small[..decl_len]);
+            merged.extend_from_slice(&decl_overflow);
+            merged_declarations = merged;
+            &merged_declarations
+        };
+        let mut rendered: Vec<(&str, &str)> = Vec::new();
         if !declarations.is_empty() {
-            for (_, uri) in &declarations {
+            for &(_, uri) in declarations {
                 self.validate_namespace(uri);
             }
-            self.scope_stack.push((self.scope_depth, inherited.clone()));
-            self.scope_depth = self.depth;
-            for (prefix, uri) in &declarations {
-                scope.insert(prefix.clone(), uri.clone());
+            if self.fatal.is_some() {
+                return;
             }
-            self.scope = scope.clone();
-            rendered = render_namespaces(&declarations, &inherited);
+            let mut undo: Vec<(String, Option<String>)> = Vec::new();
+            for &(prefix, uri) in declarations {
+                let inherited_uri = self.scope.get(prefix).map(String::as_str).unwrap_or("");
+                if uri != inherited_uri {
+                    if prefix != "xml" {
+                        rendered.push((prefix, uri));
+                    }
+                    let previous_value = self.scope.get(prefix).cloned();
+                    undo.push((prefix.to_string(), previous_value));
+                    self.scope.insert(prefix.to_string(), uri.to_string());
+                }
+            }
+            if !undo.is_empty() {
+                self.scope_frames.push(ScopeFrame {
+                    previous_depth: self.scope_depth,
+                    undo,
+                });
+                self.scope_depth = self.depth;
+            }
+            // The default namespace sorts before prefixed declarations
+            // ("xmlns" < "xmlns:<prefix>"); "" < any prefix.
+            rendered.sort_by(|left, right| left.0.cmp(right.0));
         }
-        if self.fatal.is_some() {
-            return;
-        }
+        let mut regular_merged: Vec<(&str, &str)> = Vec::new();
+        let regular: &mut [(&str, &str)] = if reg_overflow.is_empty() {
+            &mut reg_small[..reg_len]
+        } else {
+            regular_merged.extend_from_slice(&reg_small[..reg_len]);
+            regular_merged.extend_from_slice(&reg_overflow);
+            &mut regular_merged
+        };
         self.out.push(b'<');
         self.out.extend_from_slice(name.as_bytes());
-        for (prefix_text, uri) in &rendered {
+        for (prefix, uri) in rendered {
             self.out.push(b' ');
-            self.out.extend_from_slice(prefix_text.as_bytes());
+            if prefix.is_empty() {
+                self.out.extend_from_slice(b"xmlns");
+            } else {
+                self.out.extend_from_slice(b"xmlns:");
+                self.out.extend_from_slice(prefix.as_bytes());
+            }
             self.out.extend_from_slice(b"=\"");
             write_attribute_escaped(&mut self.out, uri, false);
             self.out.push(b'"');
@@ -466,9 +552,9 @@ impl C14nWriter {
             if !sorted {
                 regular.sort_by(|a, b| a.0.cmp(b.0));
             }
-            self.emit_attributes(&regular);
+            self.emit_attributes(regular);
         } else {
-            self.emit_namespaced_attributes(&regular, &scope);
+            emit_namespaced_attributes(&mut self.out, regular, &self.scope);
         }
         self.out.push(b'>');
     }
@@ -482,73 +568,44 @@ impl C14nWriter {
             self.out.push(b'"');
         }
     }
-
-    fn emit_namespaced_attributes(
-        &mut self,
-        regular: &[(&str, &str)],
-        scope: &HashMap<String, String>,
-    ) {
-        let mut entries: Vec<(String, String, usize, &str, &str)> = regular
-            .iter()
-            .enumerate()
-            .map(|(index, &(attr_name, value))| match attr_name.find(':') {
-                Some(colon) => (
-                    scope.get(&attr_name[..colon]).cloned().unwrap_or_default(),
-                    attr_name[colon + 1..].to_string(),
-                    index,
-                    attr_name,
-                    value,
-                ),
-                None => (
-                    String::new(),
-                    attr_name.to_string(),
-                    index,
-                    attr_name,
-                    value,
-                ),
-            })
-            .collect();
-        entries.sort_by(|a, b| {
-            (a.0.as_str(), a.1.as_str(), a.2).cmp(&(b.0.as_str(), b.1.as_str(), b.2))
-        });
-        for (_, _, _, attr_name, value) in entries {
-            self.out.push(b' ');
-            self.out.extend_from_slice(attr_name.as_bytes());
-            self.out.extend_from_slice(b"=\"");
-            write_attribute_escaped(&mut self.out, value, true);
-            self.out.push(b'"');
-        }
-    }
 }
 
-/// Namespace declarations whose binding differs from the nearest
-/// rendered ancestor scope, in prefix order (the default namespace
-/// first: "xmlns" sorts before "xmlns:<prefix>"). An explicit
-/// `xmlns=""` renders only as the undeclaration of a non-empty
-/// inherited default (the XPath data model has no namespace node for
-/// an empty default).
-fn render_namespaces(
-    declarations: &[(String, String)],
-    inherited: &HashMap<String, String>,
-) -> Vec<(String, String)> {
-    let mut entries: Vec<(String, String)> = Vec::new();
-    for (prefix, uri) in declarations {
-        if prefix == "xml" {
-            continue;
-        }
-        let inherited_uri = inherited.get(prefix).map(String::as_str).unwrap_or("");
-        if uri == inherited_uri {
-            continue;
-        }
-        let prefix_text = if prefix.is_empty() {
-            "xmlns".to_string()
-        } else {
-            format!("xmlns:{prefix}")
-        };
-        entries.push((prefix_text, uri.clone()));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+/// Writes attributes sorted by (namespace URI, local name, source
+/// index), resolving each prefix through `scope`.
+fn emit_namespaced_attributes(
+    out: &mut Vec<u8>,
+    regular: &[(&str, &str)],
+    scope: &HashMap<String, String>,
+) {
+    let mut entries: Vec<(String, String, usize, &str, &str)> = regular
+        .iter()
+        .enumerate()
+        .map(|(index, &(attr_name, value))| match attr_name.find(':') {
+            Some(colon) => (
+                scope.get(&attr_name[..colon]).cloned().unwrap_or_default(),
+                attr_name[colon + 1..].to_string(),
+                index,
+                attr_name,
+                value,
+            ),
+            None => (
+                String::new(),
+                attr_name.to_string(),
+                index,
+                attr_name,
+                value,
+            ),
+        })
+        .collect();
     entries
+        .sort_by(|a, b| (a.0.as_str(), a.1.as_str(), a.2).cmp(&(b.0.as_str(), b.1.as_str(), b.2)));
+    for (_, _, _, attr_name, value) in entries {
+        out.push(b' ');
+        out.extend_from_slice(attr_name.as_bytes());
+        out.extend_from_slice(b"=\"");
+        write_attribute_escaped(out, value, true);
+        out.push(b'"');
+    }
 }
 
 fn is_namespace_declaration(attr_name: &str) -> bool {
@@ -560,14 +617,24 @@ fn is_namespace_declaration(attr_name: &str) -> bool {
 /// as `&#xD;` (a CR survives only from a character reference; literal
 /// line ends were normalized to LF on input).
 fn write_text_escaped(out: &mut Vec<u8>, text: &str) {
-    for &byte in text.as_bytes() {
-        match byte {
-            b'&' => out.extend_from_slice(b"&amp;"),
-            b'<' => out.extend_from_slice(b"&lt;"),
-            b'>' => out.extend_from_slice(b"&gt;"),
-            b'\r' => out.extend_from_slice(b"&#xD;"),
-            _ => out.push(byte),
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let replacement: &[u8] = match byte {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            b'\r' => b"&#xD;",
+            _ => continue,
+        };
+        if start < index {
+            out.extend_from_slice(&bytes[start..index]);
         }
+        out.extend_from_slice(replacement);
+        start = index + 1;
+    }
+    if start < bytes.len() {
+        out.extend_from_slice(&bytes[start..]);
     }
 }
 
@@ -579,19 +646,32 @@ fn write_text_escaped(out: &mut Vec<u8>, text: &str) {
 /// normalization (the in-memory serializer escapes their whitespace as
 /// character references).
 fn write_attribute_escaped(out: &mut Vec<u8>, value: &str, normalize: bool) {
-    for &byte in value.as_bytes() {
-        match byte {
-            b'&' => out.extend_from_slice(b"&amp;"),
-            b'<' => out.extend_from_slice(b"&lt;"),
-            b'"' => out.extend_from_slice(b"&quot;"),
-            b'\t' if normalize => out.push(b' '),
-            b'\n' if normalize => out.push(b' '),
-            b'\r' if normalize => out.push(b' '),
-            b'\t' => out.extend_from_slice(b"&#x9;"),
-            b'\n' => out.extend_from_slice(b"&#xA;"),
-            b'\r' => out.extend_from_slice(b"&#xD;"),
-            _ => out.push(byte),
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let replacement: &[u8] = match byte {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'"' => b"&quot;",
+            b'\t' | b'\n' | b'\r' => {
+                let replacement: &[u8] = match (normalize, byte) {
+                    (true, _) => b" ",
+                    (false, b'\t') => b"&#x9;",
+                    (false, b'\n') => b"&#xA;",
+                    (false, _) => b"&#xD;",
+                };
+                replacement
+            }
+            _ => continue,
+        };
+        if start < index {
+            out.extend_from_slice(&bytes[start..index]);
         }
+        out.extend_from_slice(replacement);
+        start = index + 1;
+    }
+    if start < bytes.len() {
+        out.extend_from_slice(&bytes[start..]);
     }
 }
 
@@ -714,6 +794,8 @@ impl XmlStream {
         let ok = recorder.feed(data, last);
         let (records, arena) = recorder.records();
         let mut fatal: Option<Error> = None;
+        let mut raw_attrs: Vec<(&[u8], &[u8])> = Vec::new();
+        let mut attr_refs: Vec<(&str, &str)> = Vec::new();
         for record in records {
             if record.kind != SAX_CHARACTERS && !text_tail.is_empty() {
                 // A malformed document ended a text run mid-UTF-8: emit
@@ -723,17 +805,38 @@ impl XmlStream {
             }
             match record.kind {
                 SAX_START_ELEMENT => {
-                    let name = lossy(record.name(arena));
-                    let pairs: Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)> = record
-                        .attributes(arena)
-                        .into_iter()
-                        .map(|(n, v)| (lossy(n), lossy(v)))
-                        .collect();
-                    let pairs_ref: Vec<(&str, &str)> = pairs
-                        .iter()
-                        .map(|(n, v)| (n.as_ref(), v.as_ref()))
-                        .collect();
-                    writer.start_element(&name, &pairs_ref, sink);
+                    let name_bytes = record.name(arena);
+                    record.attributes(arena, &mut raw_attrs);
+                    // SAX names and attribute text are UTF-8 for every
+                    // accepted document: keep borrowed slices and only
+                    // fall back to lossy Cows for invalid bytes.
+                    let all_valid = std::str::from_utf8(name_bytes).is_ok()
+                        && raw_attrs.iter().all(|(name, value)| {
+                            std::str::from_utf8(name).is_ok() && std::str::from_utf8(value).is_ok()
+                        });
+                    if all_valid {
+                        let name = std::str::from_utf8(name_bytes).expect("validated UTF-8");
+                        attr_refs.clear();
+                        for &(name_bytes, value_bytes) in &raw_attrs {
+                            attr_refs.push((
+                                std::str::from_utf8(name_bytes).expect("validated UTF-8"),
+                                std::str::from_utf8(value_bytes).expect("validated UTF-8"),
+                            ));
+                        }
+                        writer.start_element(name, &attr_refs, sink);
+                    } else {
+                        let name = lossy(name_bytes);
+                        let cow_attrs: Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)> =
+                            raw_attrs
+                                .iter()
+                                .map(|&(n, v)| (lossy(n), lossy(v)))
+                                .collect();
+                        let cow_refs: Vec<(&str, &str)> = cow_attrs
+                            .iter()
+                            .map(|(n, v)| (n.as_ref(), v.as_ref()))
+                            .collect();
+                        writer.start_element(name.as_ref(), &cow_refs, sink);
+                    }
                 }
                 SAX_END_ELEMENT => {
                     writer.end_element(lossy(record.name(arena)).as_ref(), sink);
@@ -789,6 +892,12 @@ impl StreamEngine for XmlStream {
     fn update(&mut self, chunk: &[u8], sink: &mut dyn Sink) -> Result<()> {
         if self.done {
             return Ok(());
+        }
+        // Fast path: once the BOM decision is settled and no CR is
+        // pending or present, line-end normalization is a no-op and the
+        // chunk can go straight to the recorder without a copy.
+        if self.input.started && !self.input.carry_cr && !chunk.contains(&b'\r') {
+            return self.feed(chunk, false, sink);
         }
         let mut normalized = Vec::new();
         self.input.filter(chunk, &mut normalized);
