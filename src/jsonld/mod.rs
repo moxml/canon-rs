@@ -44,6 +44,27 @@
 //! (malformed IRIs, language tags and blank node labels are dropped
 //! from quads) follow the specification.
 //!
+//! # JSON-LD 1.2 draft compatibility
+//!
+//! The JSON-LD 1.2 drafts (targeted Q4 2027) are backward compatible
+//! with 1.1; the 1.1 surface above is unchanged. Two draft deltas are
+//! implemented:
+//!
+//! * `@version` accepts `1.2` in addition to `1.1` (JSON-LD 1.2
+//!   Processing Algorithms and API draft, Context Processing step
+//!   5.3), producing results identical to the equivalent 1.1 context;
+//!   `1.0` and any other value remain invalid.
+//! * `"@container": null` in a term definition is equivalent to having
+//!   no `@container` entry (w3c/json-ld-api issue #750 / PR #770).
+//!
+//! One open draft delta is a documented, ledgered divergence: the
+//! `graph_container_array` rows (`#t0200`-`#t0203`, w3c/json-ld-api
+//! PR #585) place plain-literal or IRI arrays in a `@graph` container
+//! and expect the values dropped (empty N-Quads), while canon keeps
+//! the 1.1 expansion/Node Map Generation behavior of wrapping each
+//! item in a blank-node graph object (two blank-node reference quads).
+//! See `tests/fixtures/jsonld12/PROVENANCE.md` and `tests/jsonld12.rs`.
+//!
 //! # Context loading (no network, no SSRF)
 //!
 //! Remote contexts (`@context` string values, `@import` URLs) are
@@ -91,7 +112,10 @@
 //! Generalised RDF (blank node predicates are dropped, as the 1.1
 //! default requires), the JSON-LD 1.0 processing mode, framing
 //! (`frameExpansion`), `produceGeneralizedRdf`, remote document
-//! loading over the network, and compaction/flattening APIs.
+//! loading over the network, compaction/flattening APIs, JSON-LD-star
+//! and RDF 1.2 triple terms, and dropping the values of a
+//! plain-literal/IRI array in a `@graph` container (the ledgered
+//! `graph_container_array` JSON-LD 1.2 draft divergence).
 
 mod context;
 mod expand;

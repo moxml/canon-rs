@@ -1,6 +1,8 @@
 //! JSON-LD 1.1 context processing (Section 4.1), Create Term Definition
 //! (Section 4.2) and IRI Expansion (Section 5.2), with the static /
-//! offline context loader and the context-depth hazard limit.
+//! offline context loader, the context-depth hazard limit and the two
+//! implemented JSON-LD 1.2 draft deltas (`@version: 1.2` and
+//! `"@container": null`).
 
 use std::collections::BTreeMap;
 
@@ -298,13 +300,18 @@ fn process_context_definition(
     };
 
     if let Some(version) = context.get("@version") {
-        let is_1_1 = matches!(
+        // JSON-LD 1.2 (Processing Algorithms and API draft, Context
+        // Processing Algorithm step 5.3) accepts both 1.1 and 1.2; a
+        // 1.1 processor accepts only 1.1. Values other than these are
+        // rejected so a JSON-LD 1.0 processor stops processing.
+        let is_supported = matches!(
             version,
-            JsonValue::Number(JsonNumber::Float(value)) if *value == 1.1
+            JsonValue::Number(JsonNumber::Float(value))
+                if (*value - 1.1).abs() < 1e-12 || (*value - 1.2).abs() < 1e-12
         );
-        if !is_1_1 {
+        if !is_supported {
             return Err(jsonld_error(
-                "invalid @version value (JSON-LD 1.1 requires 1.1)",
+                "invalid @version value (JSON-LD 1.1/1.2 accept 1.1 or 1.2)",
             ));
         }
     }
@@ -996,8 +1003,12 @@ fn derive_term_iri(
     }
 }
 
-/// Validates a `@container` value against the JSON-LD 1.1 grammar and
-/// returns the container keywords.
+/// Validates a `@container` value against the JSON-LD 1.1/1.2 grammar
+/// and returns the container keywords.
+///
+/// A `null` value is equivalent to having no `@container` entry (the
+/// JSON-LD 1.2 draft clarification from w3c/json-ld-api issue #750 /
+/// PR #770, test `#t0135`).
 fn validate_container(value: &JsonValue) -> Result<Vec<String>> {
     const ALLOWED: [&str; 7] = [
         "@graph",
@@ -1009,6 +1020,7 @@ fn validate_container(value: &JsonValue) -> Result<Vec<String>> {
         "@type",
     ];
     match value {
+        JsonValue::Null => Ok(Vec::new()),
         JsonValue::String(keyword) => {
             if ALLOWED.contains(&keyword.as_str()) {
                 Ok(vec![keyword.clone()])
@@ -1079,7 +1091,7 @@ fn validate_container(value: &JsonValue) -> Result<Vec<String>> {
             Ok(keywords)
         }
         _ => Err(jsonld_error(
-            "invalid container mapping: must be a string or array",
+            "invalid container mapping: must be a string, array, or null",
         )),
     }
 }
