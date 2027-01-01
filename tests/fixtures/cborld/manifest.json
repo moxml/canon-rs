@@ -1,0 +1,42 @@
+{
+  "format": "canon-cborld-vectors/1",
+  "upstream": {
+    "specification": "CBOR-LD 1.0",
+    "specification_url": "https://w3c.github.io/cbor-ld/",
+    "specification_repository": "https://github.com/w3c/cbor-ld",
+    "specification_revision": "df52dbaa5ff8be0c5d76c2caad139fded1be0397",
+    "specification_date": "2026-12-29",
+    "registry_url": "https://json-ld.github.io/cborld-registry/",
+    "registry_repository": "https://github.com/json-ld/cborld-registry",
+    "registry_revision": "c7ece75bae6ef40c23e19ce111b5c51f3cf38950",
+    "registry_date": "2026-07-30"
+  },
+  "pending_suites": [
+    {
+      "name": "W3C CBOR-LD 1.0 test suite",
+      "status": "pending",
+      "note": "No W3C CBOR-LD test suite has been published as of 2027-01-02. The specification's Encoded Examples are the available normative vectors; the JS reference implementation tests (digitalbazaar/cborld) are not a W3C suite. When the W3C suite is published, drop its vector file into this directory and add a suite entry (same vector schema) below."
+    }
+  ],
+  "suites": [
+    {
+      "id": "spec-encoded-examples",
+      "name": "CBOR-LD 1.0 Editor's Draft encoded examples",
+      "vector_file": "spec-encoded-examples.json",
+      "source": "https://w3c.github.io/cbor-ld/#encoded-examples",
+      "note": "All eight strategy combinations of the specification's Results table for the event-ticket document; the four combinations displayed in Encoded Examples carry the specification's diagnostic notation verbatim."
+    }
+  ],
+  "vector_schema": {
+    "id": "unique vector identifier",
+    "name": "human-readable vector name",
+    "input": "path to a JSON-LD document (relative to this directory)",
+    "contexts": "URL => path to a context document with a top-level @context entry (optional)",
+    "registry_entry": "CBOR-LD Registry Entry definition in the specification shape (id, typeTables, processingModel)",
+    "expected_suffix_size": "byte size of the encoded document (the second element of the tagged array)",
+    "expected_suffix_hex": "deterministic CBOR hex of the encoded document",
+    "expected_payload_hex": "hex of the complete CBOR-LD payload: tag 51997 + [registry_entry_id, document]",
+    "expected_diagnostic_notation": "RFC 8949 diagnostic notation of the encoded document (canonical order)",
+    "spec_diagnostic_notation": "the specification's diagnostic notation verbatim when the specification displays the example"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "@context": {
+    "@protected": true,
+    "id": "@id",
+    "type": "@type",
+    "EventTicket": "https://example.org/vocab#EventTicket",
+    "barcodeDigest": {
+      "@id": "https://example.org/vocab#barcodeDigest",
+      "@type": "https://w3id.org/security#multibase"
+    },
+    "event": {
+      "@id": "https://example.org/vocab#event",
+      "@type": "@id"
+    },
+    "holder": {
+      "@id": "https://example.org/vocab#holder",
+      "@type": "@id"
+    },
+    "seat": "https://example.org/vocab#seat",
+    "ticketClass": {
+      "@id": "https://example.org/vocab#ticketClass",
+      "@type": "https://example.org/vocab#TicketClass"
+    },
+    "validFrom": {
+      "@id": "https://example.org/vocab#validFrom",
+      "@type": "http://www.w3.org/2001/XMLSchema#dateTime"
+    },
+    "validUntil": {
+      "@id": "https://example.org/vocab#validUntil",
+      "@type": "http://www.w3.org/2001/XMLSchema#dateTime"
+    }
+  }
+}

@@ -850,6 +850,34 @@ pub fn jsonld_equivalent(first: &str, second: &str) -> Result<bool, JsError> {
     rs_jsonld_equivalent(first, second).map_err(js_err)
 }
 
+// -- CBOR-LD 1.0 (moxml/canon-rs#67) ---------------------------------------
+
+fn wasm_cborld_options(options_json: &str) -> Result<crate::cborld::CborldOptions, JsError> {
+    if options_json.trim().is_empty() {
+        return Ok(crate::cborld::CborldOptions::default());
+    }
+    crate::cborld::CborldOptions::from_json(options_json).map_err(js_err)
+}
+
+/// Encodes a JSON-LD document as a CBOR-LD 1.0 payload. `options_json`
+/// is the options object (`registry_entry`, `registry_entry_id`,
+/// `registry`, `contexts`, `type_tables`), or empty for the defaults
+/// (published registry entry 1, no remote contexts).
+#[wasm_bindgen]
+pub fn cborld_encode(document: &str, options_json: &str) -> Result<Vec<u8>, JsError> {
+    let options = wasm_cborld_options(options_json)?;
+    crate::cborld::encode(document, &options).map_err(js_err)
+}
+
+/// Decodes a CBOR-LD 1.0 payload to its JSON-LD document as compact
+/// JSON text. `options_json` is the options object or empty for the
+/// defaults.
+#[wasm_bindgen]
+pub fn cborld_decode(payload: &[u8], options_json: &str) -> Result<String, JsError> {
+    let options = wasm_cborld_options(options_json)?;
+    crate::cborld::decode_json(payload, &options).map_err(js_err)
+}
+
 // -- wave-2 signing preimages: COSE, SCITT, C2PA (#64) ---------------------
 
 use std::collections::BTreeMap;

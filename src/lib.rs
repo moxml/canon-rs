@@ -84,18 +84,25 @@
 //! `yaml_multidoc_canonicalize_io`, `jsonl_digest_io`,
 //! `jsonl_canonicalize_io`) read from a `std::io::Read`.
 //!
-//! # JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness
+//! # JSON-LD 1.1 expansion and RDFC-1.0
 //!
 //! [`jsonld`] expands JSON-LD 1.1 documents to an RDF dataset and
 //! canonicalizes it under RDFC-1.0: [`jsonld_canonical_rdf`] (canonical
 //! N-Quads), [`jsonld_canonical_digest`] (SHA-256 hex) and
 //! [`jsonld_equivalent`], with a static offline context loader (no
-//! network by default), hazard limits and the [`jsonld::cbor_ld`]
-//! tracking hook for the W3C CBOR-LD 1.0 specification (expected Q1
-//! 2027).
+//! network by default), hazard limits and the [`jsonld::cbor_ld`] hooks.
+//!
+//! # CBOR-LD 1.0
+//!
+//! [`cborld`] implements the W3C CBOR-LD 1.0 Working Draft (tag 51997,
+//! deterministic CBOR, semantic compression, registry entries, the
+//! URL/XSD/multibase codecs and offline contexts): [`cborld_encode`],
+//! [`cborld_decode`] and [`cborld_decode_json`], byte-identical to Ruby
+//! `Canon::Cborld` on the vendored specification vectors.
 
 pub mod agent_payload;
 pub mod cbor;
+pub mod cborld;
 mod compare;
 pub mod cose;
 pub mod data_integrity;
@@ -126,6 +133,7 @@ mod yaml;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cbor::{CborDiffResult, CborDifference, CborDifferenceKind, CborValue};
+pub use cborld::{CborldOptions, ProcessingModel, Registry, RegistryEntry, TableKey};
 pub use compare::{
     AttributeOrder, AttributeValues, CommentsBehavior, CompareOptions, ComparisonResult,
     CustomMatchOptions, DiffCode, DiffValue, Difference, Dimension, ElementPosition,
@@ -579,6 +587,40 @@ pub fn jsonld_canonical_digest(input: &str) -> Result<String> {
 /// As [`jsonld_canonical_rdf`] for either input.
 pub fn jsonld_equivalent(first: &str, second: &str) -> Result<bool> {
     jsonld::equivalent(first, second)
+}
+
+/// CBOR-LD 1.0 encoding of a JSON-LD document (W3C CBOR-LD 1.0
+/// Working Draft; see the [`cborld`] module for the wire form, the
+/// registry entries, offline contexts and the hazard limits).
+///
+/// # Errors
+///
+/// Returns [`Error::CborLd`] for malformed documents, registry entries,
+/// contexts or codecs, and [`Error::SizeLimitExceeded`] past a hazard
+/// limit.
+pub fn cborld_encode(document: &str, options: &CborldOptions) -> Result<Vec<u8>> {
+    cborld::encode(document, options)
+}
+
+/// CBOR-LD 1.0 decoding to a JSON-LD document value ([`JsonValue`]).
+///
+/// # Errors
+///
+/// As [`cborld_decode_json`].
+pub fn cborld_decode(payload: &[u8], options: &CborldOptions) -> Result<JsonValue> {
+    cborld::decode(payload, options)
+}
+
+/// CBOR-LD 1.0 decoding to compact JSON text.
+///
+/// # Errors
+///
+/// Returns [`Error::CborLd`] for a tag mismatch, malformed payload,
+/// unknown registry entry, unsupported codec, context failure or
+/// unknown term/value, and [`Error::SizeLimitExceeded`] past a hazard
+/// limit.
+pub fn cborld_decode_json(payload: &[u8], options: &CborldOptions) -> Result<String> {
+    cborld::decode_json(payload, options)
 }
 
 /// True when `first` and `second` are equivalent under the format's

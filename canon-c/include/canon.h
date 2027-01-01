@@ -6,9 +6,9 @@
  * XML, JSON, YAML and HTML, plus RFC 8949 Section 4.2.1 deterministic CBOR
  * encoding, digest, equivalence and diff for binary CBOR, W3C RDF Dataset
  * Canonicalization 1.0 (RDFC-1.0) canonical N-Quads, digest, equivalence
- * and diff for N-Quads datasets, and JSON-LD 1.1 expansion to RDF with
- * RDFC-1.0 canonical N-Quads, digest and equivalence, backed by the one
- * Rust implementation (canon-rs).
+ * and diff for N-Quads datasets, JSON-LD 1.1 expansion to RDF with
+ * RDFC-1.0 canonical N-Quads, digest and equivalence, and CBOR-LD 1.0
+ * encode/decode, backed by the one Rust implementation (canon-rs).
  *
  * ABI version
  * -----------
@@ -73,6 +73,12 @@
  *   A NULL pointer with length 0 is the empty text, which is not a JSON
  *   document and is refused by the JSON parser (CANON_ERROR_PARSE); a
  *   NULL pointer with non-zero length is CANON_ERROR_INVALID_ARGUMENT.
+ * - The canon_cborld_* functions take (pointer, length) UTF-8 JSON-LD
+ *   document text or raw CBOR payload bytes plus an optional
+ *   (pointer, length) UTF-8 options JSON pair (NULL or empty selects the
+ *   default options: published registry entry 1, no remote contexts).
+ *   Remote contexts resolve only through the options object's `contexts`
+ *   (no network access).
  *
  * Error handling
  * --------------
@@ -319,6 +325,28 @@ CANON_API canon_status canon_jsonld_equivalent(const char *first,
                                                const char *second,
                                                size_t second_len,
                                                int *out_equivalent);
+
+/* -- CBOR-LD 1.0 --------------------------------------------------------- */
+
+/* Encodes a JSON-LD document (UTF-8 text, document_len bytes) as a
+ * CBOR-LD 1.0 payload (binary CBOR output). options_json is a UTF-8
+ * JSON options object ({"registry_entry": ..., "registry_entry_id": ...,
+ * "registry": ..., "contexts": {url: context}, "type_tables": ...});
+ * NULL or empty selects the published default entry 1 with no remote
+ * contexts. Remote contexts resolve only through "contexts". */
+CANON_API canon_result *canon_cborld_encode(const char *document,
+                                            size_t document_len,
+                                            const char *options_json,
+                                            size_t options_json_len);
+
+/* Decodes a CBOR-LD 1.0 payload (binary CBOR, payload_len bytes) to its
+ * JSON-LD document (UTF-8 compact JSON text). options_json is the
+ * options object described at canon_cborld_encode; NULL or empty selects
+ * the default options. */
+CANON_API canon_result *canon_cborld_decode(const char *payload,
+                                            size_t payload_len,
+                                            const char *options_json,
+                                            size_t options_json_len);
 
 /* -- comparison ---------------------------------------------------------- */
 

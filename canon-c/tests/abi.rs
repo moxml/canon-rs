@@ -9,14 +9,15 @@ use std::ptr;
 use canon::{
     canon_abi_version, canon_canonical_bytes, canon_canonical_digest, canon_canonical_form,
     canon_cbor_canonical_digest, canon_cbor_canonical_form, canon_cbor_diff, canon_cbor_equivalent,
-    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_jsonl_canonical_digest,
-    canon_jsonl_canonical_form, canon_jsonl_digests, canon_jsonl_equivalent,
-    canon_jsonld_canonical_digest, canon_jsonld_canonical_rdf, canon_jsonld_equivalent,
-    canon_last_error, canon_merge, canon_merge_generate, canon_merge_options, canon_merge_patch,
-    canon_patch_apply, canon_patch_generate, canon_rdfc_canonical_digest, canon_rdfc_canonicalize,
-    canon_rdfc_diff, canon_rdfc_equivalent, canon_result_data, canon_result_free, canon_result_len,
-    canon_result_status, canon_ruby_canonical_digest, canon_ruby_canonical_form, canon_string_free,
-    canon_version, canon_yaml_multidoc_canonical_digest, canon_yaml_multidoc_canonical_form,
+    canon_cborld_decode, canon_cborld_encode, canon_diff, canon_equivalent, canon_jcs_canonicalize,
+    canon_jsonl_canonical_digest, canon_jsonl_canonical_form, canon_jsonl_digests,
+    canon_jsonl_equivalent, canon_jsonld_canonical_digest, canon_jsonld_canonical_rdf,
+    canon_jsonld_equivalent, canon_last_error, canon_merge, canon_merge_generate,
+    canon_merge_options, canon_merge_patch, canon_patch_apply, canon_patch_generate,
+    canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff, canon_rdfc_equivalent,
+    canon_result_data, canon_result_free, canon_result_len, canon_result_status,
+    canon_ruby_canonical_digest, canon_ruby_canonical_form, canon_string_free, canon_version,
+    canon_yaml_multidoc_canonical_digest, canon_yaml_multidoc_canonical_form,
     canon_yaml_multidoc_digests, canon_yaml_multidoc_equivalent, CanonResult, CanonStatus,
     ABI_VERSION,
 };
@@ -1224,6 +1225,137 @@ fn jsonld_refusals_and_argument_checks() {
     );
     assert_eq!(status, CanonStatus::Ok);
     assert_eq!(equal, 1);
+}
+
+#[test]
+fn cborld_encode_decode_surface() {
+    let doc = r#"{"@context":{"foo":"ex:foo"},"foo":"bar"}"#;
+    let payload = result_bytes(canon_cborld_encode(ptr_of(doc), doc.len(), ptr::null(), 0));
+    assert_eq!(&payload[..5], &[0xd9, 0xcb, 0x1d, 0x82, 0x01]);
+    assert_eq!(
+        result_text(canon_cborld_decode(
+            payload.as_ptr().cast(),
+            payload.len(),
+            ptr::null(),
+            0
+        )),
+        doc
+    );
+
+    // A vendor vector through the options JSON (registry entry +
+    // offline contexts): the spec no-strategies payload, byte-exact.
+    let vectors: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/cborld/spec-encoded-examples.json"
+        ))
+        .expect("spec vectors"),
+    )
+    .expect("vector JSON");
+    let vector = vectors["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|vector| vector["id"] == "no-strategies")
+        .unwrap()
+        .clone();
+    let document = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/cborld/documents/ticket.json"
+    ))
+    .expect("ticket document");
+    let context = serde_json::from_str::<serde_json::Value>(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/cborld/contexts/ticket-v1.jsonld"
+        ))
+        .expect("ticket context"),
+    )
+    .expect("context JSON");
+    let options = serde_json::json!({
+        "registry_entry": vector["registry_entry"],
+        "contexts": {"https://example.org/contexts/ticket/v1": context}
+    })
+    .to_string();
+    let payload = result_bytes(canon_cborld_encode(
+        ptr_of(&document),
+        document.len(),
+        ptr_of(&options),
+        options.len(),
+    ));
+    assert_eq!(
+        hex_content(&payload),
+        vector["expected_payload_hex"].as_str().unwrap()
+    );
+    let decoded = result_text(canon_cborld_decode(
+        payload.as_ptr().cast(),
+        payload.len(),
+        ptr_of(&options),
+        options.len(),
+    ));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&decoded).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&document).unwrap()
+    );
+}
+
+fn hex_content(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn cborld_refusals_and_argument_checks() {
+    // Non-CBOR-LD payloads are parse-level refusals.
+    let not_tagged = [0x00u8];
+    let result = canon_cborld_decode(not_tagged.as_ptr().cast(), not_tagged.len(), ptr::null(), 0);
+    let (status, message) = result_error(result);
+    assert_eq!(status, CanonStatus::Parse);
+    assert!(message.contains("not tagged"), "{message}");
+
+    let unknown_entry = [0xd9u8, 0xcb, 0x1d, 0x82, 0x18, 0xff, 0xa0];
+    let result = canon_cborld_decode(
+        unknown_entry.as_ptr().cast(),
+        unknown_entry.len(),
+        ptr::null(),
+        0,
+    );
+    assert_eq!(result_error(result).0, CanonStatus::Parse);
+
+    // Malformed options JSON and malformed registry entries are argument
+    // refusals; an unsupported codec is unsupported.
+    let empty_doc = "{}";
+    let result = canon_cborld_encode(ptr_of(empty_doc), empty_doc.len(), ptr_of("{bad"), 4);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+    let bad_entry = r#"{"registry_entry":{"id":1,"processingModel":{"codecs":{"url":"bogus"}}}}"#;
+    let result = canon_cborld_encode(
+        ptr_of(empty_doc),
+        empty_doc.len(),
+        ptr_of(bad_entry),
+        bad_entry.len(),
+    );
+    assert_eq!(result_error(result).0, CanonStatus::Unsupported);
+    let malformed_entry = r#"{"registry_entry":{"id":1,"mode":"mystery"}}"#;
+    let result = canon_cborld_encode(
+        ptr_of(empty_doc),
+        empty_doc.len(),
+        ptr_of(malformed_entry),
+        malformed_entry.len(),
+    );
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+
+    // NULL length-1 pointers and non-UTF-8 text are invalid arguments.
+    let result = canon_cborld_encode(ptr::null(), 1, ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+    let result = canon_cborld_decode(ptr::null(), 1, ptr::null(), 0);
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
+    let invalid_utf8 = [0xffu8];
+    let result = canon_cborld_encode(
+        invalid_utf8.as_ptr().cast(),
+        invalid_utf8.len(),
+        ptr::null(),
+        0,
+    );
+    assert_eq!(result_error(result).0, CanonStatus::InvalidArgument);
 }
 
 // -- wave-2 signing preimages (moxml/canon-rs#64, #65, #66) ----------------
