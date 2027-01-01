@@ -10,8 +10,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
-CONFORMANCE_REF="${CONFORMANCE_REF:-c1cca696a8d22df24edc62851aa960caaba3d13b}"
-PARITY_MATRIX_SHA256="${PARITY_MATRIX_SHA256:-df9499b03cbf2e29c5f789fdd4b90417e96cb47c412386795ffaa1ac50bc1a16}"
+CONFORMANCE_REF="${CONFORMANCE_REF:-2675f7f9797ecdb214548ffad895b87fc228bf19}"
+PARITY_MATRIX_SHA256="${PARITY_MATRIX_SHA256:-c2fc17f22e3469ee476d5ddacf34b0ffe809e13cbcf79c24fccb5685f4dc3c19}"
 target="$here/tests/fixtures/parity_matrix.json"
 pin="$here/tests/fixtures/.pin-parity_matrix.json"
 
