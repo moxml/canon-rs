@@ -1628,6 +1628,15 @@ static libraries) or `.zip` (Windows: `canon.h`, `canon.dll`,
 [`canon-c/README.md`](canon-c/README.md) for the consumer guide, linking
 examples and the full API reference.
 
+First-party Java and .NET bindings over the same C ABI live in
+[`bindings/java`](bindings/java/README.md) (Foreign Function & Memory API,
+JDK 22+, `org.moxml.canon`) and [`bindings/dotnet`](bindings/dotnet/README.md)
+(P/Invoke, `Moxml.Canon` NuGet layout). Both cover the full `canon_*` surface
+with typed error mapping and owned result handles, and
+`.github/workflows/java-binding.yml` / `.github/workflows/dotnet-binding.yml`
+run their smoke tests on Linux x86_64, macOS aarch64 and Windows x86_64
+against the released canon-c archives (see [`bindings/README.md`](bindings/README.md)).
+
 ### WASI command (`canon-wasi`)
 
 [`canon-wasi/`](canon-wasi/README.md) packages the contract as a

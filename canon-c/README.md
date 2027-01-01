@@ -296,9 +296,11 @@ The same recipe applies to any language with a C FFI: declare the header
 functions from `canon.h`, pass explicit byte lengths, read the payload
 with `canon_result_data`/`canon_result_len`, and free every handle with
 `canon_result_free` (and every `canon_last_error()` string with
-`canon_string_free`). Java reaches the library through JNI or the
-Foreign Function & Memory API, .NET through P/Invoke, PHP through FFI —
-all against the same `canon_*` symbols and `CANON_ABI_VERSION`.
+`canon_string_free`). Java reaches the library through the Foreign Function
+& Memory API (first-party binding: [`../bindings/java`](../bindings/java/README.md)),
+.NET through P/Invoke (first-party binding: [`../bindings/dotnet`](../bindings/dotnet/README.md)),
+PHP through FFI — all against the same `canon_*` symbols and
+`CANON_ABI_VERSION`.
 
 ## Smoke test and corpus
 
