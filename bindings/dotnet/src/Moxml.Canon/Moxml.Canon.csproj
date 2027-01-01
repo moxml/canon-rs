@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Moxml.Canon</RootNamespace>
+    <AssemblyName>Moxml.Canon</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <PackageId>Moxml.Canon</PackageId>
+    <Version>0.1.13</Version>
+    <Authors>Ribose Inc.</Authors>
+    <Company>Ribose Inc.</Company>
+    <Description>Official .NET binding to canon (libcanon): canonical forms, canonical SHA-256 digests, equivalence, structured diff, structural three-way merge, RFC 6902/5261/7396 patch, deterministic CBOR, RDFC-1.0, JSON-LD 1.1 and multi-document YAML / JSON Lines streams for XML, JSON, YAML, TOML and HTML.</Description>
+    <PackageTags>canonicalization;c14n;jcs;xml;json;yaml;toml;html;cbor;rdfc;rdf;jsonld;diff;merge;patch</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/moxml/canon-rs</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/moxml/canon-rs</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+  <!-- Native libcanon binaries staged by pack.sh (or a caller) under
+       <CanonRuntimesDir>/<rid>/native/ are packed into runtimes/<rid>/native/
+       so the NuGet package is self-contained per platform. NuGet appends the
+       item's recursive directory to PackagePath, so PackagePath stays
+       "runtimes/". -->
+  <ItemGroup Condition="'$(CanonRuntimesDir)' != ''">
+    <None Include="$(CanonRuntimesDir)/**/*" Pack="true" PackagePath="runtimes/" Visible="false" />
+  </ItemGroup>
+
+</Project>

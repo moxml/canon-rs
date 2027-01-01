@@ -1,0 +1,4 @@
+java/build/
+dotnet/**/bin/
+dotnet/**/obj/
+dotnet/build/

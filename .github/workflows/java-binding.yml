@@ -1,0 +1,139 @@
+name: Java binding
+
+# Builds the Java binding (bindings/java, org.moxml.canon) and runs its
+# smoke test against the released canon-c archives on Linux x86_64, macOS
+# aarch64 and Windows x86_64 (moxml/canon-rs#71). When the released archive
+# for the current canon-c version is not available (e.g. a version bump
+# before its release), the workflow builds canon-c from source instead and
+# reports a warning.
+
+on:
+  pull_request:
+    paths:
+      - "bindings/java/**"
+      - "bindings/.gitignore"
+      - "canon-c/include/**"
+      - "canon-c/Cargo.toml"
+      - ".github/workflows/java-binding.yml"
+  push:
+    branches: [main]
+    paths:
+      - "bindings/java/**"
+      - "bindings/.gitignore"
+      - "canon-c/include/**"
+      - "canon-c/Cargo.toml"
+      - ".github/workflows/java-binding.yml"
+  workflow_dispatch:
+    inputs:
+      canon_c_version:
+        description: canon-c release version to download (default from canon-c/Cargo.toml)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: java-binding-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Java binding smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "22"
+
+      - name: Resolve canon-c version
+        id: version
+        shell: bash
+        run: |
+          version="${{ inputs.canon_c_version }}"
+          if [ -z "$version" ]; then
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' canon-c/Cargo.toml | head -1)"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Download released canon-c archive (Unix)
+        id: download_unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          url="https://github.com/moxml/canon-rs/releases/download/v${version}/canon-c-${version}-${{ matrix.target }}.tar.gz"
+          if curl -fsSL --retry 3 --max-time 300 -o canon-c-archive.tar.gz "$url"; then
+            mkdir -p canon-c-lib
+            tar -xzf canon-c-archive.tar.gz -C canon-c-lib
+            echo "release_archive=true" >> "$GITHUB_OUTPUT"
+            ls -l canon-c-lib
+          else
+            echo "release_archive=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::released canon-c ${version} archive unavailable for ${{ matrix.target }}; building canon-c from source"
+          fi
+
+      - name: Download released canon-c archive (Windows)
+        id: download_windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $url = "https://github.com/moxml/canon-rs/releases/download/v$version/canon-c-$version-${{ matrix.target }}.zip"
+          curl.exe -fsSL --retry 3 --max-time 300 -o canon-c-archive.zip $url
+          if ($LASTEXITCODE -eq 0) {
+            New-Item -ItemType Directory -Force -Path canon-c-lib | Out-Null
+            Expand-Archive -Path canon-c-archive.zip -DestinationPath canon-c-lib -Force
+            "release_archive=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Get-ChildItem canon-c-lib
+          } else {
+            "release_archive=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Host "::warning::released canon-c $version archive unavailable for ${{ matrix.target }}; building canon-c from source"
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows' && steps.download_windows.outputs.release_archive != 'true'
+
+      - name: Build canon-c from source (Unix fallback)
+        if: runner.os != 'Windows' && steps.download_unix.outputs.release_archive != 'true'
+        shell: bash
+        run: |
+          (cd canon-c && CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --features vendored)
+          mkdir -p canon-c-lib
+          if [ -f canon-c/target/release/libcanon.so ]; then
+            cp canon-c/target/release/libcanon.so canon-c-lib/
+          else
+            cp canon-c/target/release/libcanon.dylib canon-c-lib/
+          fi
+
+      - name: Build canon-c from source (Windows fallback)
+        if: runner.os == 'Windows' && steps.download_windows.outputs.release_archive != 'true'
+        shell: pwsh
+        run: |
+          Push-Location canon-c
+          $env:CARGO_PROFILE_RELEASE_STRIP = "none"
+          cargo build --release --features vendored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path canon-c-lib | Out-Null
+          Copy-Item canon-c\target\release\canon.dll canon-c-lib\canon.dll -Force
+
+      - name: Build the Java binding and run the smoke test
+        shell: bash
+        run: bindings/java/run-smoke.sh --library-dir canon-c-lib --no-build-canon-c
