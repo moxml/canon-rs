@@ -38,8 +38,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: No vendored ledger copies are tracked
+        run: |
+          if git ls-files --error-unmatch tests/fixtures/conformance.json tests/fixtures/html_conformance.json >/dev/null 2>&1; then
+            echo "ledger views must be derived from the pinned corpus, not committed" >&2
+            exit 1
+          fi
       - name: Fetch the generated parity matrix from moxml/conformance
         run: bash scripts/fetch-parity-matrix.sh
+      - name: Derive the conformance ledger views from the pinned corpus
+        run: bash scripts/fetch-conformance-views.sh
       - uses: ./.github/actions/build-engines
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -66,6 +74,9 @@ jobs:
       - name: Fetch the generated parity matrix from moxml/conformance
         shell: bash
         run: bash scripts/fetch-parity-matrix.sh
+      - name: Derive the conformance ledger views from the pinned corpus
+        shell: bash
+        run: bash scripts/fetch-conformance-views.sh
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
         run: cargo test --features vendored

@@ -59,6 +59,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Derive the conformance ledger views from the pinned corpus
+        run: bash scripts/fetch-conformance-views.sh
+
       - name: Drive the conformance corpus through the bundle
         run: node scripts/wasm-smoke.mjs
 
