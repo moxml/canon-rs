@@ -1459,10 +1459,8 @@ fn axis_select(
     let mut result = Vec::new();
     for reference in refs {
         match axis_name {
-            "self" => {
-                if step_matches(model, *reference, test, namespaces) {
-                    result.push(*reference);
-                }
+            "self" if step_matches(model, *reference, test, namespaces) => {
+                result.push(*reference);
             }
             "parent" => {
                 if let Some(parent) = parent_ref(model, *reference) {

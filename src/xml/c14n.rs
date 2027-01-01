@@ -255,10 +255,10 @@ fn engine_representable(model: &XmlModel) -> bool {
                     return false;
                 }
             }
-            NodeType::Comment => {
-                if node.in_node_set && !has_in_node_set_element_ancestor(model, id) {
-                    return false;
-                }
+            NodeType::Comment
+                if node.in_node_set && !has_in_node_set_element_ancestor(model, id) =>
+            {
+                return false;
             }
             NodeType::ProcessingInstruction if node.in_node_set => {
                 if !has_in_node_set_element_ancestor(model, id) {
