@@ -2,8 +2,9 @@
 
 `canon-c` is the stable C ABI over [canon-rs](../README.md): canonical
 forms, canonical SHA-256 digests, equivalence, structured comparison,
-structural three-way merge, and RFC 6902 / RFC 5261 / RFC 7396 patch for
-XML, JSON, YAML and HTML. It builds the shared library `libcanon`
+structural three-way merge, RFC 6902 / RFC 5261 / RFC 7396 patch for
+XML, JSON, YAML and HTML, and the signing-preimage helpers (COSE_Sign1,
+C2PA, SCITT, Data Integrity, JWS, A2A receipts and PQ hybrid delegation). It builds the shared library `libcanon`
 (`libcanon.so`, `libcanon.dylib`, `canon.dll`), the static library
 (`libcanon.a`, `canon.lib`) and an rlib from the repository's own core
 crate (`canon-rs`, a path dependency), so the C surface always matches the
@@ -147,6 +148,55 @@ example.exe
 | `canon_patch_apply(format, document, document_len, patch, patch_len)` | `canon_result *` | Apply RFC 6902 / RFC 5261 patch |
 | `canon_merge_patch(format, target, target_len, patch, patch_len)` | `canon_result *` | Apply RFC 7396 JSON Merge Patch |
 | `canon_merge_generate(format, from, from_len, to, to_len)` | `canon_result *` | Generate RFC 7396 merge patch as JSON text |
+| `canon_cose_sig_structure(payload, payload_len, protected_header_bytes, protected_header_bytes_len, external_aad, external_aad_len)` | `canon_result *` | RFC 9052 `Sig_structure` bytes (`Signature1`, binary) |
+| `canon_cose_protected_header_encode(header_cbor, header_cbor_len)` | `canon_result *` | Deterministic CBOR of a COSE protected header map |
+| `canon_cose_sign1_create(payload, payload_len, protected_header_cbor, protected_header_cbor_len, private_key, private_key_len, unprotected_header_cbor, unprotected_header_cbor_len, external_aad, external_aad_len, detached, tagged, backend)` | `canon_result *` | Build/sign a COSE_Sign1 through the test backend (binary CBOR) |
+| `canon_cose_sign1_verify(message, message_len, public_key, public_key_len, external_aad, external_aad_len, backend)` | `canon_result *` | Verify an attached COSE_Sign1; JSON `{valid, reason}` |
+| `canon_cose_sign1_verify_detached(message, message_len, public_key, public_key_len, payload, payload_len, external_aad, external_aad_len, backend)` | `canon_result *` | Verify a detached COSE_Sign1; JSON `{valid, reason}` |
+| `canon_c2pa_claim_cbor(claim_cbor, claim_cbor_len)` | `canon_result *` | Deterministic CBOR of a C2PA claim map (binary) |
+| `canon_c2pa_claim_digest(claim_cbor, claim_cbor_len)` | `canon_result *` | Lowercase SHA-256 hex digest of the claim CBOR |
+| `canon_c2pa_sig_structure(claim_cbor, claim_cbor_len, protected_header_cbor, protected_header_cbor_len)` | `canon_result *` | C2PA `Sig_structure` preimage bytes (binary) |
+| `canon_c2pa_sign_claim(claim_cbor, claim_cbor_len, protected_header_cbor, protected_header_cbor_len, private_key, private_key_len, unprotected_header_cbor, unprotected_header_cbor_len, backend)` | `canon_result *` | Sign a C2PA claim as a detached COSE_Sign1_Tagged (binary) |
+| `canon_c2pa_verify_claim(claim_cbor, claim_cbor_len, signature, signature_len, public_key, public_key_len, backend)` | `canon_result *` | Verify a C2PA claim signature; JSON `{valid, reason}` |
+| `canon_scitt_inclusion_proof_content(tree_size, leaf_index, inclusion_path_hex, inclusion_path_hex_count)` | `canon_result *` | RFC 9162 inclusion proof content CBOR (binary) |
+| `canon_scitt_consistency_proof_content(tree_size_1, tree_size_2, consistency_path_hex, consistency_path_hex_count)` | `canon_result *` | RFC 9162 consistency proof content CBOR (binary) |
+| `canon_scitt_signed_statement_sig_structure(payload, payload_len, issuer, issuer_len, subject, subject_len, protected_header_cbor, protected_header_cbor_len, cwt_claims_cbor, cwt_claims_cbor_len, external_aad, external_aad_len)` | `canon_result *` | SCITT Signed Statement `Sig_structure` bytes (binary) |
+| `canon_scitt_signed_statement(payload, payload_len, issuer, issuer_len, subject, subject_len, protected_header_cbor, protected_header_cbor_len, private_key, private_key_len, cwt_claims_cbor, cwt_claims_cbor_len, detached, external_aad, external_aad_len, backend)` | `canon_result *` | Build/sign a SCITT Signed Statement (binary CBOR) |
+| `canon_scitt_verify_signed_statement(message, message_len, public_key, public_key_len, external_aad, external_aad_len, backend)` | `canon_result *` | Verify an attached Signed Statement; JSON `{valid, reason}` |
+| `canon_scitt_verify_signed_statement_detached(message, message_len, public_key, public_key_len, payload, payload_len, external_aad, external_aad_len, backend)` | `canon_result *` | Verify a detached Signed Statement; JSON `{valid, reason}` |
+| `canon_scitt_inclusion_receipt_sig_structure(root, root_len, issuer, issuer_len, subject, subject_len, protected_header_cbor, protected_header_cbor_len, tree_size, leaf_index, inclusion_path_hex, inclusion_path_hex_count, cwt_claims_cbor, cwt_claims_cbor_len, external_aad, external_aad_len)` | `canon_result *` | Inclusion receipt `Sig_structure` bytes (binary) |
+| `canon_scitt_consistency_receipt_sig_structure(newer_root, newer_root_len, issuer, issuer_len, subject, subject_len, protected_header_cbor, protected_header_cbor_len, tree_size_1, tree_size_2, consistency_path_hex, consistency_path_hex_count, cwt_claims_cbor, cwt_claims_cbor_len, external_aad, external_aad_len)` | `canon_result *` | Consistency receipt `Sig_structure` bytes (binary) |
+| `canon_scitt_inclusion_receipt(root, root_len, issuer, issuer_len, subject, subject_len, protected_header_cbor, protected_header_cbor_len, private_key, private_key_len, tree_size, leaf_index, inclusion_path_hex, inclusion_path_hex_count, cwt_claims_cbor, cwt_claims_cbor_len, detached, external_aad, external_aad_len, backend)` | `canon_result *` | Build/sign an RFC 9162 inclusion receipt (binary CBOR) |
+| `canon_scitt_consistency_receipt(newer_root, newer_root_len, issuer, issuer_len, subject, subject_len, protected_header_cbor, protected_header_cbor_len, private_key, private_key_len, tree_size_1, tree_size_2, consistency_path_hex, consistency_path_hex_count, cwt_claims_cbor, cwt_claims_cbor_len, detached, external_aad, external_aad_len, backend)` | `canon_result *` | Build/sign an RFC 9162 consistency receipt (binary CBOR) |
+| `canon_scitt_verify_receipt(receipt, receipt_len, public_key, public_key_len, external_aad, external_aad_len, backend)` | `canon_result *` | Verify an attached receipt; JSON `{valid, reason}` |
+| `canon_scitt_verify_receipt_detached(receipt, receipt_len, public_key, public_key_len, root, root_len, external_aad, external_aad_len, backend)` | `canon_result *` | Verify a detached receipt against root; JSON `{valid, reason}` |
+| `canon_data_integrity_proof_configuration(document, document_len, proof_options, proof_options_len, cryptosuite, cryptosuite_len, contexts_json, contexts_json_len)` | `canon_result *` | Canonical Data Integrity proof configuration (JCS/N-Quads) |
+| `canon_data_integrity_transformed_document(document, document_len, cryptosuite, cryptosuite_len, contexts_json, contexts_json_len)` | `canon_result *` | Canonical transformed unsecured document |
+| `canon_data_integrity_hash_data(document, document_len, proof_options, proof_options_len, cryptosuite, cryptosuite_len, contexts_json, contexts_json_len)` | `canon_result *` | Binary `hashData` preimage (binary) |
+| `canon_data_integrity_hash_data_hex(document, document_len, proof_options, proof_options_len, cryptosuite, cryptosuite_len, contexts_json, contexts_json_len)` | `canon_result *` | Lowercase hex of the `hashData` preimage |
+| `canon_data_integrity_create_proof(document, document_len, proof_options, proof_options_len, private_key, private_key_len, cryptosuite, cryptosuite_len, contexts_json, contexts_json_len, backend)` | `canon_result *` | Create a proof through the test backend; proof JSON |
+| `canon_data_integrity_verify_proof(document, document_len, public_key, public_key_len, contexts_json, contexts_json_len, backend)` | `canon_result *` | Verify a Data Integrity proof; JSON result with artifacts |
+| `canon_jws_encode_protected_header(header_json, header_json_len)` | `canon_result *` | base64url(JCS(header)) |
+| `canon_jws_decode_protected_header(encoded, encoded_len)` | `canon_result *` | Decode a base64url protected header to canonical JSON |
+| `canon_jws_signing_input(header_json, header_json_len, payload_json, payload_json_len)` | `canon_result *` | RFC 7515 signing input over JCS header and JSON payload |
+| `canon_jws_signing_input_bytes(header_json, header_json_len, payload, payload_len)` | `canon_result *` | RFC 7515 signing input over JCS header and raw octets |
+| `canon_jws_sign(header_json, header_json_len, payload_json, payload_json_len, private_key, private_key_len, backend, alg, alg_len)` | `canon_result *` | Sign a JWS over a JSON payload; `{protected, signature}` JSON |
+| `canon_jws_sign_bytes(header_json, header_json_len, payload, payload_len, private_key, private_key_len, backend, alg, alg_len)` | `canon_result *` | Sign a JWS over raw octets; `{protected, signature}` JSON |
+| `canon_jws_verify(protected_header, protected_header_len, payload_json, payload_json_len, signature, signature_len, public_key, public_key_len, backend, out_verified)` | `canon_status` | Verify a JWS over a JSON payload (`*out_verified` 1/0) |
+| `canon_jws_verify_bytes(protected_header, protected_header_len, payload, payload_len, signature, signature_len, public_key, public_key_len, backend, out_verified)` | `canon_status` | Verify a JWS over raw octets (`*out_verified` 1/0) |
+| `canon_agent_card_canonical_payload(card_json, card_json_len)` | `canon_result *` | A2A Agent Card canonical payload (JCS minus signatures) |
+| `canon_agent_card_sign(card_json, card_json_len, protected_header_json, protected_header_json_len, private_key, private_key_len, unprotected_header_json, unprotected_header_json_len, backend, alg, alg_len)` | `canon_result *` | Create an A2A AgentCardSignature JSON object |
+| `canon_agent_card_verify(card_json, card_json_len, signature_json, signature_json_len, public_key, public_key_len, backend, out_verified)` | `canon_status` | Verify an AgentCardSignature (`*out_verified` 1/0) |
+| `canon_signed_receipt_content_id(receipt_json, receipt_json_len)` | `canon_result *` | Lowercase SHA-256 hex `content_id` of a signed receipt |
+| `canon_signed_receipt_signature_preimage(receipt_json, receipt_json_len)` | `canon_result *` | JCS signature preimage of a signed receipt |
+| `canon_signed_receipt_sign(receipt_json, receipt_json_len, private_key, private_key_len, kid, kid_len, signer_public_key, signer_public_key_len, alg, alg_len, backend)` | `canon_result *` | Sign an A2A signed receipt; sealed receipt JSON |
+| `canon_signed_receipt_verify(receipt_json, receipt_json_len, did_documents_json, did_documents_json_len, trusted_public_keys_json, trusted_public_keys_json_len, backend)` | `canon_result *` | Verify an A2A signed receipt; JSON `{code, result, reason}` |
+| `canon_pq_delegation_canonical_bytes(envelope_json, envelope_json_len)` | `canon_result *` | JCS bytes of a PQ delegation envelope without signatures |
+| `canon_pq_delegation_preimage(envelope_json, envelope_json_len)` | `canon_result *` | Binary PQ delegation signing preimage |
+| `canon_pq_delegation_preimage_hex(envelope_json, envelope_json_len)` | `canon_result *` | Lowercase hex of the PQ delegation preimage |
+| `canon_pq_delegation_composite_kid(ed25519_public_key_hex, ed25519_public_key_hex_len, ml_dsa_65_public_key_hex, ml_dsa_65_public_key_hex_len)` | `canon_result *` | Composite `shake256:` key identifier from hex keys |
+| `canon_pq_delegation_sign(envelope_json, envelope_json_len, ed25519_private_key, ed25519_private_key_len, ml_dsa_65_private_key, ml_dsa_65_private_key_len, backend)` | `canon_result *` | Sign a PQ hybrid delegation envelope; signed envelope JSON |
+| `canon_pq_delegation_verify(envelope_json, envelope_json_len, ed25519_public_key_hex, ed25519_public_key_hex_len, ml_dsa_65_public_key_hex, ml_dsa_65_public_key_hex_len, verification_time, backend)` | `canon_result *` | Verify a PQ delegation envelope; `VALID`/`MALFORMED`/`KID_MISMATCH`/`SIGNATURE_INVALID`/`EXPIRED` |
 | `canon_result_status(result)` | `canon_status` | Result status (`CANON_ERROR_INVALID_ARGUMENT` for NULL) |
 | `canon_result_data(result, &len)` | `const char *` | Borrowed payload (or error message); NUL-terminated at `len` |
 | `canon_result_len(result)` | `size_t` | Payload length in bytes (0 for NULL) |
@@ -253,6 +303,8 @@ arrays of those for sequence-overlap slices. The shapes match the wasm
 bundle's `diff` and `merge` exports (`src/wasmface.rs`, where
 `merge_options` carries the identity attribute).
 
+The signing helpers return binary payloads where the structure is binary (COSE/SCITT/C2PA messages and `Sig_structure`s, Data Integrity `hashData`, PQ delegation preimages) and JSON text for verification decisions: COSE, SCITT and C2PA verification return `{"reason": ..., "valid": bool}`; Data Integrity verification returns an object with `verified`, `cryptosuite`, `reason`, the canonical artifacts and the preimage/proof hex values; `canon_jws_verify*` and `canon_agent_card_verify` write `1`/`0` to `out_verified` and return `CANON_OK` on a decision; `canon_signed_receipt_verify` returns `{code, result, reason}`; `canon_pq_delegation_verify` returns the plain result string `VALID`, `MALFORMED`, `KID_MISMATCH`, `SIGNATURE_INVALID` or `EXPIRED`. The signing helpers accept `backend` = `"test"` (the non-cryptographic deterministic `TestBackend` for structural/tamper tests) or `NULL`/`""`; a real crypto backend is provided through the Rust `canon_rs::signing::Backend` trait.
+
 `canon_patch_generate` returns compact RFC 6902 JSON text for JSON and
 YAML, and an RFC 5261 `<diff>` XML document for XML. `canon_patch_apply`
 (JSON, YAML and XML) and `canon_merge_patch` return the patched document
@@ -306,8 +358,10 @@ PHP through FFI — all against the same `canon_*` symbols and
 
 The C smoke program [`tests/c/smoke.c`](tests/c/smoke.c) includes
 `canon.h`, links `libcanon`, and asserts canonical forms, digests,
-equivalence, diff JSON, merge JSON, patch/apply round trips, error paths,
-last-error lifecycle, and free semantics. Its expectations are
+equivalence, diff JSON, merge JSON, patch/apply round trips, the signing
+preimage vectors and create/verify/tamper flows (COSE, C2PA, SCITT, Data
+Integrity, JWS, A2A receipts, PQ delegation), error paths, last-error
+lifecycle, and free semantics. Its expectations are
 deterministic rows from the shared conformance corpus in
 `tests/fixtures/conformance.json` and `tests/fixtures/html_conformance.json`
 (the same goldens the Rust and Ruby runtimes assert):
@@ -355,6 +409,10 @@ release tag; the ABI version is checked at runtime with
   lane lands with moxml/canon-rs#41 / moxml/canon#478).
 - The patch layer covers JSON, YAML (RFC 6902 / RFC 7396) and XML
   (RFC 5261); HTML has no patch layer.
+- The signing-preimage layer ships the preimages, structures, header
+  validation and the non-cryptographic `TestBackend`; the C ABI and wasm
+  face expose that backend only. Real cryptography plugs in through the
+  Rust `Backend` trait.
 - `canon-c` is native-only. The WASI command lives in
   [`canon-wasi/`](../canon-wasi/README.md) and is built for
   wasm32-wasip1. The remaining canon-rs surfaces (exclusive C14N and

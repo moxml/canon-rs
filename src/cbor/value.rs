@@ -42,6 +42,40 @@ pub enum CborValue {
 }
 
 impl CborValue {
+    /// Builds the CBOR integer for a signed Rust integer.
+    #[must_use]
+    pub fn int(value: i64) -> Self {
+        if value >= 0 {
+            CborValue::Unsigned(value as u64)
+        } else {
+            CborValue::Negative((-1i128 - i128::from(value)) as u64)
+        }
+    }
+
+    /// Builds a CBOR text string.
+    #[must_use]
+    pub fn text(value: impl Into<String>) -> Self {
+        CborValue::Text(value.into())
+    }
+
+    /// Builds a CBOR byte string.
+    #[must_use]
+    pub fn bytes(value: impl Into<Vec<u8>>) -> Self {
+        CborValue::Bytes(value.into())
+    }
+
+    /// Builds a CBOR array.
+    #[must_use]
+    pub fn array(items: Vec<CborValue>) -> Self {
+        CborValue::Array(items)
+    }
+
+    /// Builds a CBOR map from its entries.
+    #[must_use]
+    pub fn map(entries: Vec<(CborValue, CborValue)>) -> Self {
+        CborValue::Map(entries)
+    }
+
     /// The CBOR data-model type name used in diff messages.
     #[must_use]
     pub const fn type_name(&self) -> &'static str {

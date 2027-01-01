@@ -8,6 +8,7 @@
 // (see the `wasm` feature in Cargo.toml), so every YAML row is pinned
 // as an explicit refusal instead.
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import {
   initSync,
   version,
@@ -32,6 +33,50 @@ import {
   xml_c14n_subset,
   DigestStream,
   CanonicalStream,
+  cose_sig_structure,
+  cose_protected_header_encode,
+  cose_sign1_create,
+  cose_sign1_verify,
+  cose_sign1_verify_detached,
+  c2pa_claim_cbor,
+  c2pa_claim_digest,
+  c2pa_sig_structure,
+  c2pa_sign_claim,
+  c2pa_verify_claim,
+  scitt_inclusion_proof_content,
+  scitt_consistency_proof_content,
+  scitt_signed_statement_sig_structure,
+  scitt_signed_statement,
+  scitt_verify_signed_statement,
+  scitt_verify_signed_statement_detached,
+  scitt_inclusion_receipt,
+  scitt_verify_receipt_detached,
+  data_integrity_proof_configuration,
+  data_integrity_transformed_document,
+  data_integrity_hash_data_hex,
+  data_integrity_create_proof,
+  data_integrity_verify_proof,
+  jws_encode_protected_header,
+  jws_decode_protected_header,
+  jws_signing_input,
+  jws_signing_input_bytes,
+  jws_sign,
+  jws_sign_bytes,
+  jws_verify,
+  jws_verify_bytes,
+  agent_card_canonical_payload,
+  agent_card_sign,
+  agent_card_verify,
+  signed_receipt_content_id,
+  signed_receipt_signature_preimage,
+  signed_receipt_sign,
+  signed_receipt_verify,
+  pq_delegation_canonical_bytes,
+  pq_delegation_preimage,
+  pq_delegation_preimage_hex,
+  pq_delegation_composite_kid,
+  pq_delegation_sign,
+  pq_delegation_verify,
 } from "../pkg/canon_rs.js";
 
 const pkgDir = new URL("../pkg/", import.meta.url);
@@ -554,6 +599,407 @@ check("canonical_bytes", new TextDecoder().decode(canonical_bytes("xml", "<r/>")
 checkThrows("unknown format", () => canonical_form("ini", "a = 1", false));
 checkThrows("unknown profile", () => equivalent("xml", "<r/>", "<r/>", "lenient"));
 checkThrows("jcs duplicate key", () => jcs_canonicalize('{"a":1,"a":2}'));
+
+
+// -- wave-2 signing preimages (moxml/canon-rs#64, #65, #66) ---------------
+// Mirrors the TestBackend public-key derivation (src/signing.rs) so the
+// create/verify round-trips exercise the wasm face end to end.
+function testBackendKey(algorithm, privateKey, length) {
+  const marker = Buffer.from("private");
+  const chunks = [];
+  let total = 0;
+  for (let counter = 0; total < length; counter++) {
+    const hash = createHash("sha512");
+    hash.update("canon-test-backend-v1");
+    hash.update(algorithm);
+    const counterBytes = Buffer.alloc(8);
+    counterBytes.writeBigUInt64LE(BigInt(counter));
+    hash.update(counterBytes);
+    const markerLength = Buffer.alloc(8);
+    markerLength.writeBigUInt64LE(BigInt(marker.length));
+    hash.update(markerLength);
+    hash.update(marker);
+    const keyLength = Buffer.alloc(8);
+    keyLength.writeBigUInt64LE(BigInt(privateKey.length));
+    hash.update(keyLength);
+    hash.update(privateKey);
+    const digest = hash.digest();
+    chunks.push(digest);
+    total += digest.length;
+  }
+  return new Uint8Array(Buffer.concat(chunks).subarray(0, length));
+}
+
+function toHex(bytes) {
+  return Buffer.from(bytes).toString("hex");
+}
+
+{
+  const smokeKey = encoder.encode("smoke-cose-key");
+  const pqMlKey = encoder.encode("smoke-pq-key");
+  const edPublic = testBackendKey("ed25519", smokeKey, 32);
+  const mlPublic = testBackendKey("mldsa65", pqMlKey, 1952);
+  const edHex = Buffer.from(edPublic).toString("hex");
+  const mlHex = Buffer.from(mlPublic).toString("hex");
+  check(
+    "test backend ed25519 public key",
+    edHex,
+    "71cb7794ea13ab2b6ac6aceb20766f06c82999526862a80c3d049684ef07e209",
+  );
+
+  // COSE (#64).
+  const protectedEd = new Uint8Array([0xa1, 0x01, 0x27]);
+  const protectedWg = new Uint8Array([0xa2, 0x01, 0x27, 0x03, 0x00]);
+  const cosePayload = encoder.encode("This is the content.");
+  check(
+    "cose protected header encode",
+    toHex(cose_protected_header_encode(protectedEd)),
+    "a10127",
+  );
+  check(
+    "cose sig_structure vector",
+    toHex(cose_sig_structure(cosePayload, protectedWg, new Uint8Array())),
+    "846a5369676e61747572653145a2012703004054546869732069732074686520636f6e74656e742e",
+  );
+  {
+    const message = cose_sign1_create(
+      cosePayload,
+      protectedWg,
+      smokeKey,
+      new Uint8Array(),
+      new Uint8Array(),
+      false,
+      true,
+      "test",
+    );
+    let result = JSON.parse(cose_sign1_verify(message, edPublic, new Uint8Array(), "test"));
+    check("cose sign1 verify", result.valid, true);
+    check("cose sign1 verify reason", result.reason, null);
+    const tampered = new Uint8Array(message);
+    tampered[tampered.length - 1] ^= 0x01;
+    result = JSON.parse(cose_sign1_verify(tampered, edPublic, new Uint8Array(), "test"));
+    check("cose sign1 tamper", result.valid, false);
+    check("cose sign1 tamper reason", result.reason, "invalid_signature");
+  }
+  {
+    const detached = cose_sign1_create(
+      cosePayload,
+      protectedWg,
+      smokeKey,
+      new Uint8Array(),
+      new Uint8Array(),
+      true,
+      true,
+      "test",
+    );
+    let result = JSON.parse(cose_sign1_verify(detached, edPublic, new Uint8Array(), "test"));
+    check("cose detached missing payload", result.reason, "missing_payload");
+    result = JSON.parse(
+      cose_sign1_verify_detached(detached, edPublic, cosePayload, new Uint8Array(), "test"),
+    );
+    check("cose verify detached", result.valid, true);
+  }
+
+  // C2PA (#64).
+  const claim = new Uint8Array([0xa1, 0x61, 0x61, 0x01]);
+  const alteredClaim = new Uint8Array([0xa1, 0x61, 0x62, 0x01]);
+  check("c2pa claim cbor", toHex(c2pa_claim_cbor(claim)), "a1616101");
+  check(
+    "c2pa claim digest",
+    c2pa_claim_digest(claim),
+    "eb989b4a620fd259ae02181bdab4fc3eb6dc6b45eb7322999bb1416bce318926",
+  );
+  check(
+    "c2pa sig_structure",
+    toHex(c2pa_sig_structure(claim, protectedEd)),
+    "846a5369676e61747572653143a101274044a1616101",
+  );
+  {
+    const signature = c2pa_sign_claim(claim, protectedEd, smokeKey, new Uint8Array(), "test");
+    let result = JSON.parse(c2pa_verify_claim(claim, signature, edPublic, "test"));
+    check("c2pa verify claim", result.valid, true);
+    result = JSON.parse(c2pa_verify_claim(alteredClaim, signature, edPublic, "test"));
+    check("c2pa verify altered claim", result.valid, false);
+    check("c2pa verify altered claim reason", result.reason, "invalid_signature");
+  }
+
+  // SCITT (#64).
+  const hash1 = "02".repeat(32);
+  const hash2 = "03".repeat(32);
+  check(
+    "scitt inclusion proof content",
+    toHex(scitt_inclusion_proof_content(8, 7, [hash1, hash2])),
+    `830807825820${hash1}5820${hash2}`,
+  );
+  check(
+    "scitt consistency proof content",
+    toHex(scitt_consistency_proof_content(4, 8, [hash1])),
+    `830408815820${hash1}`,
+  );
+  const scittProtected = new Uint8Array([
+    0xa2, 0x01, 0x27, 0x04, 0x45, 0x6b, 0x65, 0x79, 0x2d, 0x31,
+  ]);
+  const issuer = "https://issuer.example";
+  const subject = "https://subject.example";
+  const statementPayload = encoder.encode("statement payload");
+  {
+    const preimage = scitt_signed_statement_sig_structure(
+      statementPayload,
+      issuer,
+      subject,
+      scittProtected,
+      new Uint8Array(),
+      new Uint8Array(),
+    );
+    check(
+      "scitt statement sig_structure prefix",
+      toHex(preimage.slice(0, 12)),
+      "846a5369676e617475726531",
+    );
+    const statement = scitt_signed_statement(
+      statementPayload,
+      issuer,
+      subject,
+      scittProtected,
+      smokeKey,
+      new Uint8Array(),
+      false,
+      new Uint8Array(),
+      "test",
+    );
+    let result = JSON.parse(
+      scitt_verify_signed_statement(statement, edPublic, new Uint8Array(), "test"),
+    );
+    check("scitt verify signed statement", result.valid, true);
+    const detached = scitt_signed_statement(
+      statementPayload,
+      issuer,
+      subject,
+      scittProtected,
+      smokeKey,
+      new Uint8Array(),
+      true,
+      new Uint8Array(),
+      "test",
+    );
+    result = JSON.parse(
+      scitt_verify_signed_statement_detached(
+        detached,
+        edPublic,
+        statementPayload,
+        new Uint8Array(),
+        "test",
+      ),
+    );
+    check("scitt verify detached statement", result.valid, true);
+  }
+  {
+    const root = new Uint8Array(32).fill(7);
+    const wrongRoot = new Uint8Array(32).fill(9);
+    const receipt = scitt_inclusion_receipt(
+      root,
+      issuer,
+      subject,
+      scittProtected,
+      smokeKey,
+      8,
+      7,
+      [hash1, hash2],
+      new Uint8Array(),
+      true,
+      new Uint8Array(),
+      "test",
+    );
+    let result = JSON.parse(
+      scitt_verify_receipt_detached(receipt, edPublic, root, new Uint8Array(), "test"),
+    );
+    check("scitt verify inclusion receipt", result.valid, true);
+    result = JSON.parse(
+      scitt_verify_receipt_detached(receipt, edPublic, wrongRoot, new Uint8Array(), "test"),
+    );
+    check("scitt wrong-root receipt", result.valid, false);
+    check("scitt wrong-root receipt reason", result.reason, "invalid_signature");
+  }
+
+  // Data Integrity (#65).
+  {
+    const document =
+      '{"@context":{"@vocab":"https://example.org/"},"id":"urn:example:doc","description":"hello"}';
+    const options =
+      '{"type":"DataIntegrityProof","cryptosuite":"eddsa-jcs-2022","created":"2023-02-24T23:38:38Z","verificationMethod":"did:example:1#key-1","proofPurpose":"assertionMethod"}';
+    const config = data_integrity_proof_configuration(document, options, "", "{}");
+    check(
+      "data integrity proof configuration cryptosuite",
+      config.includes('"cryptosuite":"eddsa-jcs-2022"'),
+      true,
+    );
+    check(
+      "data integrity transformed document",
+      data_integrity_transformed_document(document, "eddsa-jcs-2022", "{}").startsWith(
+        '{"@context":',
+      ),
+      true,
+    );
+    check(
+      "data integrity hash data hex length",
+      data_integrity_hash_data_hex(document, options, "", "{}").length,
+      128,
+    );
+    const proof = JSON.parse(
+      data_integrity_create_proof(document, options, smokeKey, "", "{}", "test"),
+    );
+    check("data integrity proofValue multibase", proof.proofValue.startsWith("z"), true);
+    const signed = { ...JSON.parse(document), proof };
+    let result = JSON.parse(
+      data_integrity_verify_proof(JSON.stringify(signed), edPublic, "{}", "test"),
+    );
+    check("data integrity verify proof", result.verified, true);
+    const tampered = { ...signed, description: "goodbye" };
+    result = JSON.parse(
+      data_integrity_verify_proof(JSON.stringify(tampered), edPublic, "{}", "test"),
+    );
+    check("data integrity tampered proof", result.verified, false);
+    check("data integrity tampered reason", result.reason, "verification_failed");
+  }
+
+  // JWS (#66).
+  {
+    const header = '{"alg":"EdDSA","kid":"key-1"}';
+    const payload = '{"b":1,"a":[true,null]}';
+    const encodedExpected = "eyJhbGciOiJFZERTQSIsImtpZCI6ImtleS0xIn0";
+    check("jws encode protected header", jws_encode_protected_header(header), encodedExpected);
+    check("jws decode protected header", jws_decode_protected_header(encodedExpected), header);
+    check(
+      "jws signing input",
+      jws_signing_input(header, payload),
+      `${encodedExpected}.eyJhIjpbdHJ1ZSxudWxsXSwiYiI6MX0`,
+    );
+    check(
+      "jws signing input bytes",
+      jws_signing_input_bytes(header, encoder.encode("raw")),
+      `${encodedExpected}.cmF3`,
+    );
+    const signed = JSON.parse(jws_sign(header, payload, smokeKey, "test", ""));
+    check("jws protected", signed.protected, encodedExpected);
+    check("jws verify", jws_verify(signed.protected, payload, signed.signature, edPublic, "test"), true);
+    check(
+      "jws verify tampered",
+      jws_verify(signed.protected, '{"a":[false],"b":1}', signed.signature, edPublic, "test"),
+      false,
+    );
+    const rawSigned = JSON.parse(
+      jws_sign_bytes(header, encoder.encode("raw"), smokeKey, "test", ""),
+    );
+    check(
+      "jws verify bytes",
+      jws_verify_bytes(
+        rawSigned.protected,
+        encoder.encode("raw"),
+        rawSigned.signature,
+        edPublic,
+        "test",
+      ),
+      true,
+    );
+    check(
+      "jws verify bytes tampered",
+      jws_verify_bytes(
+        rawSigned.protected,
+        encoder.encode("rax"),
+        rawSigned.signature,
+        edPublic,
+        "test",
+      ),
+      false,
+    );
+  }
+
+  // A2A Agent Card (#66).
+  {
+    const card = '{"name":"Agent","description":"Planner","version":"1.0"}';
+    check(
+      "agent card canonical payload",
+      agent_card_canonical_payload(card),
+      '{"description":"Planner","name":"Agent","version":"1.0"}',
+    );
+    const header = '{"alg":"EdDSA","typ":"JOSE","kid":"did:web:issuer.example#key-1"}';
+    const signature = agent_card_sign(card, header, smokeKey, "", "test", "");
+    check("agent card verify", agent_card_verify(card, signature, edPublic, "test"), true);
+    check(
+      "agent card tampered",
+      agent_card_verify(
+        '{"name":"Other","description":"Planner","version":"1.0"}',
+        signature,
+        edPublic,
+        "test",
+      ),
+      false,
+    );
+  }
+
+  // A2A signed receipt (#66).
+  {
+    const body =
+      '{"schema":"a2a.signed-receipt/0.1","issuer":"did:web:issuer.example","task_id":"task-1","claims":[],"issued_at":"2026-09-28T00:00:00Z"}';
+    const kid = "did:web:issuer.example#key-1";
+    const sealed = signed_receipt_sign(body, smokeKey, kid, "", "Ed25519", "test");
+    const sealedJson = JSON.parse(sealed);
+    check("signed receipt content id", signed_receipt_content_id(sealed), sealedJson.content_id);
+    check(
+      "signed receipt signature preimage",
+      signed_receipt_signature_preimage(sealed).startsWith("{"),
+      true,
+    );
+    const didDocuments = {
+      "did:web:issuer.example": {
+        id: "did:web:issuer.example",
+        verificationMethod: [
+          {
+            id: kid,
+            type: "JsonWebKey2020",
+            publicKeyHex: edHex,
+          },
+        ],
+      },
+    };
+    const result = JSON.parse(
+      signed_receipt_verify(sealed, JSON.stringify(didDocuments), "[]", "test"),
+    );
+    check("signed receipt verify code", result.code, "VALID");
+    check("signed receipt verify reason", result.reason, "key_resolved");
+  }
+
+  // PQ hybrid delegation (#66).
+  {
+    const composite = pq_delegation_composite_kid(edHex, mlHex);
+    check("pq composite kid prefix", composite.startsWith("shake256:"), true);
+    const envelope = JSON.stringify({
+      pq_profile: "durga-pquip-agentic-v1",
+      suite_id: "HYBRID-ED25519-MLDSA65-SHAKE256",
+      policy_epoch: 1,
+      policy_manifest_sha256: "00",
+      invoker_pq_kid: composite,
+      hop_chain_digests: [],
+      effective_scope: [],
+      clean_context_root: "sha256:00",
+      iat: 100,
+      exp: 200,
+      nonce: "n1",
+    });
+    check("pq canonical bytes", pq_delegation_canonical_bytes(envelope).startsWith("{"), true);
+    const preimage = pq_delegation_preimage(envelope);
+    const prefix = Buffer.from("PQ-AGENTIC-DELEGATION-V1\0", "binary");
+    check(
+      "pq preimage prefix",
+      Buffer.from(preimage).subarray(0, prefix.length).equals(prefix),
+      true,
+    );
+    check("pq preimage hex", pq_delegation_preimage_hex(envelope), Buffer.from(preimage).toString("hex"));
+    const signed = pq_delegation_sign(envelope, smokeKey, pqMlKey, "test");
+    check("pq verify valid", pq_delegation_verify(signed, edHex, mlHex, 150, "test"), "VALID");
+    check("pq verify expired", pq_delegation_verify(signed, edHex, mlHex, 300, "test"), "EXPIRED");
+  }
+}
 
 if (fail) {
   console.log(`wasm smoke: ${fail}/${total} FAILED`);

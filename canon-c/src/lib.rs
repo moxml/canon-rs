@@ -50,11 +50,11 @@ use canon_rs::{
     jcs_canonicalize, jsonl_canonical_digest_with as rs_jsonl_digest,
     jsonl_canonical_form_with as rs_jsonl_form, jsonl_digests as rs_jsonl_digests,
     jsonl_equivalent_with as rs_jsonl_equivalent, jsonld_canonical_digest as rs_jsonld_digest,
-    jsonld_canonical_rdf as rs_jsonld_rdf, jsonld_equivalent as rs_jsonld_equivalent,
-    merge::merge, merge::merge_with_options, patch,
-    rdfc_canonical_digest as rs_rdfc_digest, rdfc_canonicalize as rs_rdfc_canonicalize,
-    rdfc_diff as rs_rdfc_diff, rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest,
-    ruby_canonical_form, yaml_multidoc_canonical_digest as rs_yaml_multidoc_digest,
+    jsonld_canonical_rdf as rs_jsonld_rdf, jsonld_equivalent as rs_jsonld_equivalent, merge::merge,
+    merge::merge_with_options, patch, rdfc_canonical_digest as rs_rdfc_digest,
+    rdfc_canonicalize as rs_rdfc_canonicalize, rdfc_diff as rs_rdfc_diff,
+    rdfc_equivalent as rs_rdfc_equivalent, ruby_canonical_digest, ruby_canonical_form,
+    yaml_multidoc_canonical_digest as rs_yaml_multidoc_digest,
     yaml_multidoc_canonical_form as rs_yaml_multidoc_form,
     yaml_multidoc_digests as rs_yaml_multidoc_digests,
     yaml_multidoc_equivalent as rs_yaml_multidoc_equivalent, CborDiffResult, ComparisonResult,
@@ -149,6 +149,21 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::CompareFormatMismatch { .. }
         | Error::YamlUnsupported(_) => CanonStatus::Unsupported,
         Error::PatchError { .. } | Error::PatchUnrepresentable(_) => CanonStatus::Patch,
+        Error::Cose { reason, .. }
+        | Error::DataIntegrity { reason, .. }
+        | Error::AgentPayloadSigning { reason, .. } => match reason.as_str() {
+            "unsupported_algorithm"
+            | "unsupported_jws_algorithm"
+            | "unsupported_cryptosuite"
+            | "unsupported_key"
+            | "unsupported_vds" => CanonStatus::Unsupported,
+            "invalid_input"
+            | "invalid_key"
+            | "invalid_multikey"
+            | "missing_key"
+            | "invalid_proof_value" => CanonStatus::InvalidArgument,
+            _ => CanonStatus::Parse,
+        },
         Error::XmlParse(_)
         | Error::HtmlParse(_)
         | Error::C14n(_)
@@ -372,9 +387,7 @@ unsafe fn parse_profile(pointer: *const c_char) -> Result<Profile, AbiError> {
 /// # Safety
 ///
 /// `pointer` must be NULL or point to a valid NUL-terminated C string.
-unsafe fn parse_identity_attribute(
-    pointer: *const c_char,
-) -> Result<Option<String>, AbiError> {
+unsafe fn parse_identity_attribute(pointer: *const c_char) -> Result<Option<String>, AbiError> {
     if pointer.is_null() {
         return Ok(None);
     }
@@ -963,8 +976,7 @@ pub extern "C" fn canon_merge_options(
         let options = MergeOptions {
             identity_attribute: unsafe { parse_identity_attribute(identity_attribute) }?,
         };
-        let result =
-            merge_with_options(format, base, ours, theirs, &options).map_err(abi_error)?;
+        let result = merge_with_options(format, base, ours, theirs, &options).map_err(abi_error)?;
         Ok(merge_json(&result).into_bytes())
     })
 }
@@ -1301,4 +1313,1743 @@ fn merge_json(result: &MergeResult) -> String {
         "conflicts": conflicts,
     })
     .to_string()
+}
+
+// -- wave-2 signing preimages (moxml/canon-rs#64, #65, #66) ----------------
+
+use std::collections::BTreeMap;
+
+use canon_rs::agent_payload::{agent_card, jws, pq_delegation, signed_receipt};
+use canon_rs::cbor::CborValue;
+use canon_rs::cose::{c2pa, scitt, sign1};
+use canon_rs::data_integrity::{self as rs_data_integrity, DataIntegrityOptions};
+use canon_rs::signing::{Backend, TestBackend};
+
+static C_TEST_BACKEND: TestBackend = TestBackend;
+
+fn c_parse_backend(pointer: *const c_char) -> Result<&'static dyn Backend, AbiError> {
+    if pointer.is_null() {
+        return Err(AbiError {
+            status: CanonStatus::Unsupported,
+            message: "backend is NULL".to_string(),
+        });
+    }
+    let name = unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .map_err(|_| AbiError::invalid("backend is not valid UTF-8"))?;
+    match name {
+        "" | "test" => Ok(&C_TEST_BACKEND),
+        other => Err(AbiError {
+            status: CanonStatus::Unsupported,
+            message: format!("unsupported signature backend '{other}' (available: test)"),
+        }),
+    }
+}
+
+unsafe fn c_optional_text<'a>(
+    pointer: *const c_char,
+    len: usize,
+    name: &str,
+) -> Result<Option<&'a str>, AbiError> {
+    if len == 0 {
+        return Ok(None);
+    }
+    if pointer.is_null() {
+        return Err(AbiError::invalid(format!(
+            "{name} is NULL with length {len}"
+        )));
+    }
+    let bytes = slice::from_raw_parts(pointer.cast::<u8>(), len);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| AbiError::invalid(format!("{name} is not valid UTF-8")))?;
+    Ok(Some(text))
+}
+
+unsafe fn c_optional_bytes<'a>(
+    pointer: *const c_char,
+    len: usize,
+    name: &str,
+) -> Result<Option<&'a [u8]>, AbiError> {
+    if len == 0 {
+        return Ok(None);
+    }
+    Ok(Some(parse_bytes(pointer, len, name)?))
+}
+
+fn c_cbor_map_or_empty(bytes: &[u8], label: &str) -> Result<CborValue, AbiError> {
+    if bytes.is_empty() {
+        return Ok(CborValue::map(Vec::new()));
+    }
+    let parsed = canon_rs::cbor::parse(bytes).map_err(|error| AbiError {
+        status: CanonStatus::Parse,
+        message: format!("{label}: {error}"),
+    })?;
+    if !matches!(parsed, CborValue::Map(_)) {
+        return Err(AbiError::invalid(format!("{label} must be a CBOR map")));
+    }
+    Ok(parsed)
+}
+
+fn c_cbor_map_required(bytes: &[u8], label: &str) -> Result<CborValue, AbiError> {
+    if bytes.is_empty() {
+        return Err(AbiError::invalid(format!("{label} must be a CBOR map")));
+    }
+    c_cbor_map_or_empty(bytes, label)
+}
+
+fn c_cbor_map_optional(bytes: &[u8], label: &str) -> Result<Option<CborValue>, AbiError> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(c_cbor_map_required(bytes, label)?))
+}
+
+unsafe fn c_path_hexes(
+    paths: *const *const c_char,
+    count: usize,
+    name: &str,
+) -> Result<Vec<Vec<u8>>, AbiError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if paths.is_null() {
+        return Err(AbiError::invalid(format!(
+            "{name} is NULL with count {count}"
+        )));
+    }
+    let entries = slice::from_raw_parts(paths, count);
+    let mut out = Vec::with_capacity(count);
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.is_null() {
+            return Err(AbiError::invalid(format!("{name}[{index}] is NULL")));
+        }
+        let text = CStr::from_ptr(*entry)
+            .to_str()
+            .map_err(|_| AbiError::invalid(format!("{name}[{index}] is not valid UTF-8")))?;
+        let bytes = canon_rs::data_integrity::multibase::decode_hex(text)
+            .map_err(|error| AbiError::invalid(format!("{name}[{index}]: {error}")))?;
+        out.push(bytes);
+    }
+    Ok(out)
+}
+
+fn c_verification_params<'a>(
+    public_key: &'a [u8],
+    external_aad: &'a [u8],
+    payload: Option<&'a [u8]>,
+) -> sign1::VerifyParams<'a> {
+    sign1::VerifyParams {
+        public_key: if public_key.is_empty() {
+            None
+        } else {
+            Some(public_key)
+        },
+        key_resolver: None,
+        payload,
+        external_aad,
+        expected_alg: None,
+    }
+}
+
+fn c_verification_json(result: &sign1::VerificationResult) -> Vec<u8> {
+    json!({
+        "valid": result.valid,
+        "reason": result.reason,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn c_claim_verification_json(result: &c2pa::ClaimVerificationResult) -> Vec<u8> {
+    json!({
+        "valid": result.valid,
+        "reason": result.reason,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn c_contexts_json(text: &str) -> Result<BTreeMap<String, String>, AbiError> {
+    if text.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let value: Value = serde_json::from_str(text).map_err(|error| AbiError {
+        status: CanonStatus::Parse,
+        message: format!("invalid contexts JSON: {error}"),
+    })?;
+    let Some(map) = value.as_object() else {
+        return Err(AbiError::invalid("contexts must be a JSON object"));
+    };
+    let mut contexts = BTreeMap::new();
+    for (url, document) in map {
+        let text = match document {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).map_err(|error| AbiError {
+                status: CanonStatus::Parse,
+                message: format!("invalid context for {url}: {error}"),
+            })?,
+        };
+        contexts.insert(url.clone(), text);
+    }
+    Ok(contexts)
+}
+
+fn c_data_integrity_options(
+    cryptosuite: Option<&str>,
+    contexts_json: &str,
+) -> Result<DataIntegrityOptions, AbiError> {
+    let mut options = DataIntegrityOptions::with_contexts(c_contexts_json(contexts_json)?);
+    if let Some(name) = cryptosuite {
+        if !name.is_empty() {
+            options.cryptosuite = Some(name.to_string());
+        }
+    }
+    Ok(options)
+}
+
+fn c_json_value_to_serde(value: &JsonValue) -> Result<Value, AbiError> {
+    let text = canon_rs::jcs_serialize(value).map_err(abi_error)?;
+    serde_json::from_str(&text).map_err(|error| AbiError {
+        status: CanonStatus::Parse,
+        message: format!("cannot convert JSON value: {error}"),
+    })
+}
+
+fn c_did_documents(text: &str) -> Result<BTreeMap<String, String>, AbiError> {
+    let mut documents = BTreeMap::new();
+    if text.trim().is_empty() {
+        return Ok(documents);
+    }
+    let value: Value = serde_json::from_str(text).map_err(|error| AbiError {
+        status: CanonStatus::Parse,
+        message: format!("invalid did_documents JSON: {error}"),
+    })?;
+    let Some(map) = value.as_object() else {
+        return Err(AbiError::invalid("did_documents must be a JSON object"));
+    };
+    for (did, document) in map {
+        let text = match document {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).map_err(|error| AbiError {
+                status: CanonStatus::Parse,
+                message: format!("invalid DID document for {did}: {error}"),
+            })?,
+        };
+        documents.insert(did.clone(), text);
+    }
+    Ok(documents)
+}
+
+fn c_trusted_keys(text: &str) -> Result<Option<Vec<String>>, AbiError> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_str(text).map_err(|error| AbiError {
+        status: CanonStatus::Parse,
+        message: format!("invalid trusted_public_keys JSON: {error}"),
+    })?;
+    let Some(array) = value.as_array() else {
+        return Err(AbiError::invalid(
+            "trusted_public_keys must be a JSON array",
+        ));
+    };
+    let mut keys = Vec::with_capacity(array.len());
+    for entry in array {
+        keys.push(
+            entry
+                .as_str()
+                .ok_or_else(|| AbiError::invalid("trusted_public_keys entries must be strings"))?
+                .to_string(),
+        );
+    }
+    Ok(Some(keys))
+}
+
+/// RFC 9052 Section 4.4 `Sig_structure` bytes (deterministic CBOR).
+#[no_mangle]
+pub extern "C" fn canon_cose_sig_structure(
+    payload: *const c_char,
+    payload_len: usize,
+    protected_header_bytes: *const c_char,
+    protected_header_bytes_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let protected = unsafe {
+            parse_bytes(
+                protected_header_bytes,
+                protected_header_bytes_len,
+                "protected_header_bytes",
+            )
+        }?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        sign1::sig_structure(payload, protected, aad).map_err(abi_error)
+    })
+}
+
+/// Deterministic encoding of a COSE protected header CBOR map.
+#[no_mangle]
+pub extern "C" fn canon_cose_protected_header_encode(
+    header_cbor: *const c_char,
+    header_cbor_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let bytes = unsafe { parse_bytes(header_cbor, header_cbor_len, "header_cbor") }?;
+        let header = c_cbor_map_or_empty(bytes, "protected header")?;
+        sign1::encode_protected_header(&header).map_err(abi_error)
+    })
+}
+
+/// Builds and signs a COSE_Sign1 message through the pluggable test
+/// backend.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_cose_sign1_create(
+    payload: *const c_char,
+    payload_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    unprotected_header_cbor: *const c_char,
+    unprotected_header_cbor_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    detached: c_int,
+    tagged: c_int,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let protected = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let protected = c_cbor_map_or_empty(protected, "protected header")?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let unprotected = unsafe {
+            parse_bytes(
+                unprotected_header_cbor,
+                unprotected_header_cbor_len,
+                "unprotected_header_cbor",
+            )
+        }?;
+        let unprotected = c_cbor_map_or_empty(unprotected, "unprotected header")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = sign1::Sign1Params::new(payload, &protected, private_key)
+            .unprotected_header(&unprotected)
+            .external_aad(aad)
+            .detached(detached != 0)
+            .tagged(tagged != 0);
+        sign1::create(&params, backend).map_err(abi_error)
+    })
+}
+
+/// Verifies a COSE_Sign1 message (attached payload); returns JSON
+/// `{valid, reason}`.
+#[no_mangle]
+pub extern "C" fn canon_cose_sign1_verify(
+    message: *const c_char,
+    message_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let message = unsafe { parse_bytes(message, message_len, "message") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = c_verification_params(public_key, aad, None);
+        let result = sign1::verify(message, &params, backend);
+        Ok(c_verification_json(&result))
+    })
+}
+
+/// Verifies a detached COSE_Sign1 message against the supplied payload.
+#[no_mangle]
+pub extern "C" fn canon_cose_sign1_verify_detached(
+    message: *const c_char,
+    message_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    payload: *const c_char,
+    payload_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let message = unsafe { parse_bytes(message, message_len, "message") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = c_verification_params(public_key, aad, Some(payload));
+        let result = sign1::verify(message, &params, backend);
+        Ok(c_verification_json(&result))
+    })
+}
+
+/// Deterministic CBOR of a C2PA claim map.
+#[no_mangle]
+pub extern "C" fn canon_c2pa_claim_cbor(
+    claim_cbor: *const c_char,
+    claim_cbor_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let bytes = unsafe { parse_bytes(claim_cbor, claim_cbor_len, "claim_cbor") }?;
+        let claim = c_cbor_map_required(bytes, "claim")?;
+        c2pa::claim_cbor(&claim).map_err(abi_error)
+    })
+}
+
+/// Lowercase SHA-256 hex digest of the deterministic C2PA claim CBOR.
+#[no_mangle]
+pub extern "C" fn canon_c2pa_claim_digest(
+    claim_cbor: *const c_char,
+    claim_cbor_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let bytes = unsafe { parse_bytes(claim_cbor, claim_cbor_len, "claim_cbor") }?;
+        let claim = c_cbor_map_required(bytes, "claim")?;
+        c2pa::claim_digest(&claim)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// The C2PA `Sig_structure` preimage bytes.
+#[no_mangle]
+pub extern "C" fn canon_c2pa_sig_structure(
+    claim_cbor: *const c_char,
+    claim_cbor_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let bytes = unsafe { parse_bytes(claim_cbor, claim_cbor_len, "claim_cbor") }?;
+        let claim = c_cbor_map_required(bytes, "claim")?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        c2pa::sig_structure(&claim, &header).map_err(abi_error)
+    })
+}
+
+/// Signs a C2PA claim as a detached COSE_Sign1_Tagged through the
+/// pluggable test backend.
+#[no_mangle]
+pub extern "C" fn canon_c2pa_sign_claim(
+    claim_cbor: *const c_char,
+    claim_cbor_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    unprotected_header_cbor: *const c_char,
+    unprotected_header_cbor_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let bytes = unsafe { parse_bytes(claim_cbor, claim_cbor_len, "claim_cbor") }?;
+        let claim = c_cbor_map_required(bytes, "claim")?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let unprotected = unsafe {
+            parse_bytes(
+                unprotected_header_cbor,
+                unprotected_header_cbor_len,
+                "unprotected_header_cbor",
+            )
+        }?;
+        let unprotected = c_cbor_map_or_empty(unprotected, "unprotected header")?;
+        c2pa::sign_claim(&claim, &header, private_key, Some(&unprotected), backend)
+            .map_err(abi_error)
+    })
+}
+
+/// Verifies a C2PA claim signature; returns JSON `{valid, reason}`.
+#[no_mangle]
+pub extern "C" fn canon_c2pa_verify_claim(
+    claim_cbor: *const c_char,
+    claim_cbor_len: usize,
+    signature: *const c_char,
+    signature_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let bytes = unsafe { parse_bytes(claim_cbor, claim_cbor_len, "claim_cbor") }?;
+        let claim = c_cbor_map_required(bytes, "claim")?;
+        let signature = unsafe { parse_bytes(signature, signature_len, "signature") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let params = c_verification_params(public_key, &[], None);
+        let result = c2pa::verify_claim(&claim, signature, &params, backend);
+        Ok(c_claim_verification_json(&result))
+    })
+}
+
+/// RFC 9162 inclusion proof content CBOR with hex path entries.
+#[no_mangle]
+pub extern "C" fn canon_scitt_inclusion_proof_content(
+    tree_size: u64,
+    leaf_index: u64,
+    inclusion_path_hex: *const *const c_char,
+    inclusion_path_hex_count: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let path = unsafe {
+            c_path_hexes(
+                inclusion_path_hex,
+                inclusion_path_hex_count,
+                "inclusion_path_hex",
+            )
+        }?;
+        scitt::inclusion_proof_content(tree_size, leaf_index, &path).map_err(abi_error)
+    })
+}
+
+/// RFC 9162 consistency proof content CBOR with hex path entries.
+#[no_mangle]
+pub extern "C" fn canon_scitt_consistency_proof_content(
+    tree_size_1: u64,
+    tree_size_2: u64,
+    consistency_path_hex: *const *const c_char,
+    consistency_path_hex_count: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let path = unsafe {
+            c_path_hexes(
+                consistency_path_hex,
+                consistency_path_hex_count,
+                "consistency_path_hex",
+            )
+        }?;
+        scitt::consistency_proof_content(tree_size_1, tree_size_2, &path).map_err(abi_error)
+    })
+}
+
+/// The deterministic `Sig_structure` preimage bytes of a SCITT Signed
+/// Statement.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_scitt_signed_statement_sig_structure(
+    payload: *const c_char,
+    payload_len: usize,
+    issuer: *const c_char,
+    issuer_len: usize,
+    subject: *const c_char,
+    subject_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    cwt_claims_cbor: *const c_char,
+    cwt_claims_cbor_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let issuer = unsafe { parse_text(issuer, issuer_len, "issuer") }?;
+        let subject = unsafe { parse_text(subject, subject_len, "subject") }?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let claims =
+            unsafe { parse_bytes(cwt_claims_cbor, cwt_claims_cbor_len, "cwt_claims_cbor") }?;
+        let claims = c_cbor_map_optional(claims, "cwt_claims")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let mut params =
+            scitt::StatementParams::new(payload, issuer, subject, &header).external_aad(aad);
+        if let Some(claims) = &claims {
+            params = params.cwt_claims(claims);
+        }
+        scitt::signed_statement_sig_structure(&params).map_err(abi_error)
+    })
+}
+
+/// Builds and signs a SCITT Signed Statement through the pluggable test
+/// backend.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_scitt_signed_statement(
+    payload: *const c_char,
+    payload_len: usize,
+    issuer: *const c_char,
+    issuer_len: usize,
+    subject: *const c_char,
+    subject_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    cwt_claims_cbor: *const c_char,
+    cwt_claims_cbor_len: usize,
+    detached: c_int,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let issuer = unsafe { parse_text(issuer, issuer_len, "issuer") }?;
+        let subject = unsafe { parse_text(subject, subject_len, "subject") }?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let claims =
+            unsafe { parse_bytes(cwt_claims_cbor, cwt_claims_cbor_len, "cwt_claims_cbor") }?;
+        let claims = c_cbor_map_optional(claims, "cwt_claims")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let mut params = scitt::StatementParams::new(payload, issuer, subject, &header)
+            .detached(detached != 0)
+            .external_aad(aad);
+        if let Some(claims) = &claims {
+            params = params.cwt_claims(claims);
+        }
+        scitt::signed_statement(&params, private_key, backend).map_err(abi_error)
+    })
+}
+
+/// Verifies a SCITT Signed Statement (attached payload); returns JSON
+/// `{valid, reason}`.
+#[no_mangle]
+pub extern "C" fn canon_scitt_verify_signed_statement(
+    message: *const c_char,
+    message_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let message = unsafe { parse_bytes(message, message_len, "message") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = c_verification_params(public_key, aad, None);
+        let result = scitt::verify_signed_statement_bytes(message, &params, backend);
+        Ok(c_verification_json(&result))
+    })
+}
+
+/// Verifies a detached SCITT Signed Statement against the supplied
+/// payload.
+#[no_mangle]
+pub extern "C" fn canon_scitt_verify_signed_statement_detached(
+    message: *const c_char,
+    message_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    payload: *const c_char,
+    payload_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let message = unsafe { parse_bytes(message, message_len, "message") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = c_verification_params(public_key, aad, Some(payload));
+        let result = scitt::verify_signed_statement_bytes(message, &params, backend);
+        Ok(c_verification_json(&result))
+    })
+}
+
+/// The deterministic `Sig_structure` preimage bytes of an RFC 9162
+/// inclusion receipt.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_scitt_inclusion_receipt_sig_structure(
+    root: *const c_char,
+    root_len: usize,
+    issuer: *const c_char,
+    issuer_len: usize,
+    subject: *const c_char,
+    subject_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    tree_size: u64,
+    leaf_index: u64,
+    inclusion_path_hex: *const *const c_char,
+    inclusion_path_hex_count: usize,
+    cwt_claims_cbor: *const c_char,
+    cwt_claims_cbor_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let root = unsafe { parse_bytes(root, root_len, "root") }?;
+        let issuer = unsafe { parse_text(issuer, issuer_len, "issuer") }?;
+        let subject = unsafe { parse_text(subject, subject_len, "subject") }?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let path = unsafe {
+            c_path_hexes(
+                inclusion_path_hex,
+                inclusion_path_hex_count,
+                "inclusion_path_hex",
+            )
+        }?;
+        let claims =
+            unsafe { parse_bytes(cwt_claims_cbor, cwt_claims_cbor_len, "cwt_claims_cbor") }?;
+        let claims = c_cbor_map_optional(claims, "cwt_claims")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let mut params = scitt::InclusionReceiptParams::new(
+            root, issuer, subject, &header, tree_size, leaf_index, &path,
+        )
+        .external_aad(aad);
+        if let Some(claims) = &claims {
+            params = params.cwt_claims(claims);
+        }
+        scitt::inclusion_receipt_sig_structure(&params).map_err(abi_error)
+    })
+}
+
+/// The deterministic `Sig_structure` preimage bytes of an RFC 9162
+/// consistency receipt.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_scitt_consistency_receipt_sig_structure(
+    newer_root: *const c_char,
+    newer_root_len: usize,
+    issuer: *const c_char,
+    issuer_len: usize,
+    subject: *const c_char,
+    subject_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    tree_size_1: u64,
+    tree_size_2: u64,
+    consistency_path_hex: *const *const c_char,
+    consistency_path_hex_count: usize,
+    cwt_claims_cbor: *const c_char,
+    cwt_claims_cbor_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let newer_root = unsafe { parse_bytes(newer_root, newer_root_len, "newer_root") }?;
+        let issuer = unsafe { parse_text(issuer, issuer_len, "issuer") }?;
+        let subject = unsafe { parse_text(subject, subject_len, "subject") }?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let path = unsafe {
+            c_path_hexes(
+                consistency_path_hex,
+                consistency_path_hex_count,
+                "consistency_path_hex",
+            )
+        }?;
+        let claims =
+            unsafe { parse_bytes(cwt_claims_cbor, cwt_claims_cbor_len, "cwt_claims_cbor") }?;
+        let claims = c_cbor_map_optional(claims, "cwt_claims")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let mut params = scitt::ConsistencyReceiptParams::new(
+            newer_root,
+            issuer,
+            subject,
+            &header,
+            tree_size_1,
+            tree_size_2,
+            &path,
+        )
+        .external_aad(aad);
+        if let Some(claims) = &claims {
+            params = params.cwt_claims(claims);
+        }
+        scitt::consistency_receipt_sig_structure(&params).map_err(abi_error)
+    })
+}
+
+/// Builds and signs an RFC 9162 inclusion receipt through the pluggable
+/// test backend.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_scitt_inclusion_receipt(
+    root: *const c_char,
+    root_len: usize,
+    issuer: *const c_char,
+    issuer_len: usize,
+    subject: *const c_char,
+    subject_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    tree_size: u64,
+    leaf_index: u64,
+    inclusion_path_hex: *const *const c_char,
+    inclusion_path_hex_count: usize,
+    cwt_claims_cbor: *const c_char,
+    cwt_claims_cbor_len: usize,
+    detached: c_int,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let root = unsafe { parse_bytes(root, root_len, "root") }?;
+        let issuer = unsafe { parse_text(issuer, issuer_len, "issuer") }?;
+        let subject = unsafe { parse_text(subject, subject_len, "subject") }?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let path = unsafe {
+            c_path_hexes(
+                inclusion_path_hex,
+                inclusion_path_hex_count,
+                "inclusion_path_hex",
+            )
+        }?;
+        let claims =
+            unsafe { parse_bytes(cwt_claims_cbor, cwt_claims_cbor_len, "cwt_claims_cbor") }?;
+        let claims = c_cbor_map_optional(claims, "cwt_claims")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let mut params = scitt::InclusionReceiptParams::new(
+            root, issuer, subject, &header, tree_size, leaf_index, &path,
+        )
+        .detached(detached != 0)
+        .external_aad(aad);
+        if let Some(claims) = &claims {
+            params = params.cwt_claims(claims);
+        }
+        scitt::inclusion_receipt(&params, private_key, backend).map_err(abi_error)
+    })
+}
+
+/// Builds and signs an RFC 9162 consistency receipt through the
+/// pluggable test backend.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_scitt_consistency_receipt(
+    newer_root: *const c_char,
+    newer_root_len: usize,
+    issuer: *const c_char,
+    issuer_len: usize,
+    subject: *const c_char,
+    subject_len: usize,
+    protected_header_cbor: *const c_char,
+    protected_header_cbor_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    tree_size_1: u64,
+    tree_size_2: u64,
+    consistency_path_hex: *const *const c_char,
+    consistency_path_hex_count: usize,
+    cwt_claims_cbor: *const c_char,
+    cwt_claims_cbor_len: usize,
+    detached: c_int,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let newer_root = unsafe { parse_bytes(newer_root, newer_root_len, "newer_root") }?;
+        let issuer = unsafe { parse_text(issuer, issuer_len, "issuer") }?;
+        let subject = unsafe { parse_text(subject, subject_len, "subject") }?;
+        let header = unsafe {
+            parse_bytes(
+                protected_header_cbor,
+                protected_header_cbor_len,
+                "protected_header_cbor",
+            )
+        }?;
+        let header = c_cbor_map_or_empty(header, "protected header")?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let path = unsafe {
+            c_path_hexes(
+                consistency_path_hex,
+                consistency_path_hex_count,
+                "consistency_path_hex",
+            )
+        }?;
+        let claims =
+            unsafe { parse_bytes(cwt_claims_cbor, cwt_claims_cbor_len, "cwt_claims_cbor") }?;
+        let claims = c_cbor_map_optional(claims, "cwt_claims")?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let mut params = scitt::ConsistencyReceiptParams::new(
+            newer_root,
+            issuer,
+            subject,
+            &header,
+            tree_size_1,
+            tree_size_2,
+            &path,
+        )
+        .detached(detached != 0)
+        .external_aad(aad);
+        if let Some(claims) = &claims {
+            params = params.cwt_claims(claims);
+        }
+        scitt::consistency_receipt(&params, private_key, backend).map_err(abi_error)
+    })
+}
+
+/// Verifies a SCITT or COSE receipt (attached payload); returns JSON
+/// `{valid, reason}`.
+#[no_mangle]
+pub extern "C" fn canon_scitt_verify_receipt(
+    receipt: *const c_char,
+    receipt_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let receipt = unsafe { parse_bytes(receipt, receipt_len, "receipt") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = c_verification_params(public_key, aad, None);
+        let result = scitt::verify_receipt(receipt, &params, backend);
+        Ok(c_verification_json(&result))
+    })
+}
+
+/// Verifies a detached SCITT or COSE receipt against the Merkle root.
+#[no_mangle]
+pub extern "C" fn canon_scitt_verify_receipt_detached(
+    receipt: *const c_char,
+    receipt_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    root: *const c_char,
+    root_len: usize,
+    external_aad: *const c_char,
+    external_aad_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let receipt = unsafe { parse_bytes(receipt, receipt_len, "receipt") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let public_key = public_key.unwrap_or(&[]);
+        let root = unsafe { parse_bytes(root, root_len, "root") }?;
+        let aad = unsafe { parse_bytes(external_aad, external_aad_len, "external_aad") }?;
+        let params = c_verification_params(public_key, aad, Some(root));
+        let result = scitt::verify_receipt(receipt, &params, backend);
+        Ok(c_verification_json(&result))
+    })
+}
+
+/// Canonical Data Integrity proof configuration.
+#[no_mangle]
+pub extern "C" fn canon_data_integrity_proof_configuration(
+    document: *const c_char,
+    document_len: usize,
+    proof_options: *const c_char,
+    proof_options_len: usize,
+    cryptosuite: *const c_char,
+    cryptosuite_len: usize,
+    contexts_json: *const c_char,
+    contexts_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let proof_options =
+            unsafe { parse_text(proof_options, proof_options_len, "proof_options") }?;
+        let cryptosuite = unsafe { c_optional_text(cryptosuite, cryptosuite_len, "cryptosuite") }?;
+        let contexts_json =
+            unsafe { parse_text(contexts_json, contexts_json_len, "contexts_json") }?;
+        let options = c_data_integrity_options(cryptosuite, contexts_json)?;
+        rs_data_integrity::proof_configuration(document, proof_options, &options)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Canonical transformed unsecured Data Integrity document.
+#[no_mangle]
+pub extern "C" fn canon_data_integrity_transformed_document(
+    document: *const c_char,
+    document_len: usize,
+    cryptosuite: *const c_char,
+    cryptosuite_len: usize,
+    contexts_json: *const c_char,
+    contexts_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let cryptosuite = unsafe { parse_text(cryptosuite, cryptosuite_len, "cryptosuite") }?;
+        let contexts_json =
+            unsafe { parse_text(contexts_json, contexts_json_len, "contexts_json") }?;
+        let options = c_data_integrity_options(None, contexts_json)?;
+        rs_data_integrity::transformed_document(document, cryptosuite, &options)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Binary Data Integrity signing preimage.
+#[no_mangle]
+pub extern "C" fn canon_data_integrity_hash_data(
+    document: *const c_char,
+    document_len: usize,
+    proof_options: *const c_char,
+    proof_options_len: usize,
+    cryptosuite: *const c_char,
+    cryptosuite_len: usize,
+    contexts_json: *const c_char,
+    contexts_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let proof_options =
+            unsafe { parse_text(proof_options, proof_options_len, "proof_options") }?;
+        let cryptosuite = unsafe { c_optional_text(cryptosuite, cryptosuite_len, "cryptosuite") }?;
+        let contexts_json =
+            unsafe { parse_text(contexts_json, contexts_json_len, "contexts_json") }?;
+        let options = c_data_integrity_options(cryptosuite, contexts_json)?;
+        rs_data_integrity::hash_data(document, proof_options, &options).map_err(abi_error)
+    })
+}
+
+/// Lowercase hex of the Data Integrity signing preimage.
+#[no_mangle]
+pub extern "C" fn canon_data_integrity_hash_data_hex(
+    document: *const c_char,
+    document_len: usize,
+    proof_options: *const c_char,
+    proof_options_len: usize,
+    cryptosuite: *const c_char,
+    cryptosuite_len: usize,
+    contexts_json: *const c_char,
+    contexts_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let proof_options =
+            unsafe { parse_text(proof_options, proof_options_len, "proof_options") }?;
+        let cryptosuite = unsafe { c_optional_text(cryptosuite, cryptosuite_len, "cryptosuite") }?;
+        let contexts_json =
+            unsafe { parse_text(contexts_json, contexts_json_len, "contexts_json") }?;
+        let options = c_data_integrity_options(cryptosuite, contexts_json)?;
+        rs_data_integrity::hash_data_hex(document, proof_options, &options)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Creates a Data Integrity proof through the pluggable test backend;
+/// returns the proof JSON object.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_data_integrity_create_proof(
+    document: *const c_char,
+    document_len: usize,
+    proof_options: *const c_char,
+    proof_options_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    cryptosuite: *const c_char,
+    cryptosuite_len: usize,
+    contexts_json: *const c_char,
+    contexts_json_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let proof_options =
+            unsafe { parse_text(proof_options, proof_options_len, "proof_options") }?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let cryptosuite = unsafe { c_optional_text(cryptosuite, cryptosuite_len, "cryptosuite") }?;
+        let contexts_json =
+            unsafe { parse_text(contexts_json, contexts_json_len, "contexts_json") }?;
+        let options = c_data_integrity_options(cryptosuite, contexts_json)?;
+        let proof = rs_data_integrity::create_proof(
+            document,
+            proof_options,
+            private_key,
+            backend,
+            &options,
+        )
+        .map_err(abi_error)?;
+        canon_rs::jcs_serialize(&proof)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Verifies a Data Integrity proof; returns a JSON object with
+/// `verified`, `cryptosuite`, `reason`, the preimage hex values and the
+/// canonical artifacts.
+#[no_mangle]
+pub extern "C" fn canon_data_integrity_verify_proof(
+    document: *const c_char,
+    document_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    contexts_json: *const c_char,
+    contexts_json_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let contexts_json =
+            unsafe { parse_text(contexts_json, contexts_json_len, "contexts_json") }?;
+        let options = c_data_integrity_options(None, contexts_json)?;
+        let result = rs_data_integrity::verify_proof(document, public_key, None, backend, &options)
+            .map_err(abi_error)?;
+        let verified_document = match &result.verified_document {
+            Some(document) => c_json_value_to_serde(document)?,
+            None => Value::Null,
+        };
+        Ok(json!({
+            "verified": result.verified,
+            "cryptosuite": result.cryptosuite,
+            "reason": result.reason,
+            "proof_configuration": result.proof_configuration,
+            "transformed_document": result.transformed_document,
+            "hash_data_hex": result.hash_data.as_ref().map(|bytes| canon_rs::data_integrity::multibase::encode_hex(bytes)),
+            "proof_bytes_hex": result.proof_bytes.as_ref().map(|bytes| canon_rs::data_integrity::multibase::encode_hex(bytes)),
+            "verified_document": verified_document,
+        })
+        .to_string()
+        .into_bytes())
+    })
+}
+
+/// Encodes a JWS protected header JSON object as
+/// `base64url(JCS(header))`.
+#[no_mangle]
+pub extern "C" fn canon_jws_encode_protected_header(
+    header_json: *const c_char,
+    header_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let header_json = unsafe { parse_text(header_json, header_json_len, "header_json") }?;
+        jws::encode_protected_header(header_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Decodes a base64url protected header into canonical JSON text.
+#[no_mangle]
+pub extern "C" fn canon_jws_decode_protected_header(
+    encoded: *const c_char,
+    encoded_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let encoded = unsafe { parse_text(encoded, encoded_len, "encoded") }?;
+        let header = jws::decode_protected_header(encoded).map_err(abi_error)?;
+        canon_rs::jcs_serialize(&header)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// RFC 7515 Section 5.1 signing input over a JCS header and JSON
+/// payload.
+#[no_mangle]
+pub extern "C" fn canon_jws_signing_input(
+    header_json: *const c_char,
+    header_json_len: usize,
+    payload_json: *const c_char,
+    payload_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let header_json = unsafe { parse_text(header_json, header_json_len, "header_json") }?;
+        let payload_json = unsafe { parse_text(payload_json, payload_json_len, "payload_json") }?;
+        jws::compact_signing_input(header_json, payload_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// RFC 7515 Section 5.1 signing input over a JCS header and raw payload
+/// octets.
+#[no_mangle]
+pub extern "C" fn canon_jws_signing_input_bytes(
+    header_json: *const c_char,
+    header_json_len: usize,
+    payload: *const c_char,
+    payload_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let header_json = unsafe { parse_text(header_json, header_json_len, "header_json") }?;
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        jws::compact_signing_input_bytes(header_json, payload)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Signs a JWS over a JSON payload through the pluggable test backend;
+/// returns the `{protected, signature}` JSON object.
+#[no_mangle]
+pub extern "C" fn canon_jws_sign(
+    header_json: *const c_char,
+    header_json_len: usize,
+    payload_json: *const c_char,
+    payload_json_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    backend: *const c_char,
+    alg: *const c_char,
+    alg_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let header_json = unsafe { parse_text(header_json, header_json_len, "header_json") }?;
+        let payload_json = unsafe { parse_text(payload_json, payload_json_len, "payload_json") }?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let alg = unsafe { c_optional_text(alg, alg_len, "alg") }?;
+        let signed =
+            jws::sign(header_json, payload_json, private_key, backend, alg).map_err(abi_error)?;
+        signed.to_json().map(String::into_bytes).map_err(abi_error)
+    })
+}
+
+/// Signs a JWS over raw payload octets through the pluggable test
+/// backend.
+#[no_mangle]
+pub extern "C" fn canon_jws_sign_bytes(
+    header_json: *const c_char,
+    header_json_len: usize,
+    payload: *const c_char,
+    payload_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    backend: *const c_char,
+    alg: *const c_char,
+    alg_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let header_json = unsafe { parse_text(header_json, header_json_len, "header_json") }?;
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let alg = unsafe { c_optional_text(alg, alg_len, "alg") }?;
+        let signed =
+            jws::sign_bytes(header_json, payload, private_key, backend, alg).map_err(abi_error)?;
+        signed.to_json().map(String::into_bytes).map_err(abi_error)
+    })
+}
+
+/// Verifies a JWS signature over a JSON payload. Writes 1 or 0 to
+/// `out_verified`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_jws_verify(
+    protected_header: *const c_char,
+    protected_header_len: usize,
+    payload_json: *const c_char,
+    payload_json_len: usize,
+    signature: *const c_char,
+    signature_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    backend: *const c_char,
+    out_verified: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_verified.is_null() {
+            return Err(AbiError::invalid("out_verified is NULL"));
+        }
+        let backend = c_parse_backend(backend)?;
+        let protected_header =
+            unsafe { parse_text(protected_header, protected_header_len, "protected_header") }?;
+        let payload_json = unsafe { parse_text(payload_json, payload_json_len, "payload_json") }?;
+        let signature = unsafe { parse_text(signature, signature_len, "signature") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let verified = jws::verify(
+            protected_header,
+            payload_json,
+            signature,
+            public_key,
+            None,
+            backend,
+            None,
+        )
+        .map_err(abi_error)?;
+        unsafe { *out_verified = c_int::from(verified) };
+        Ok(())
+    })
+}
+
+/// Verifies a JWS signature over raw payload octets. Writes 1 or 0 to
+/// `out_verified`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_jws_verify_bytes(
+    protected_header: *const c_char,
+    protected_header_len: usize,
+    payload: *const c_char,
+    payload_len: usize,
+    signature: *const c_char,
+    signature_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    backend: *const c_char,
+    out_verified: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_verified.is_null() {
+            return Err(AbiError::invalid("out_verified is NULL"));
+        }
+        let backend = c_parse_backend(backend)?;
+        let protected_header =
+            unsafe { parse_text(protected_header, protected_header_len, "protected_header") }?;
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let signature = unsafe { parse_text(signature, signature_len, "signature") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let verified = jws::verify_bytes(
+            protected_header,
+            payload,
+            signature,
+            public_key,
+            None,
+            backend,
+            None,
+        )
+        .map_err(abi_error)?;
+        unsafe { *out_verified = c_int::from(verified) };
+        Ok(())
+    })
+}
+
+/// The canonical A2A Agent Card payload (JCS without `signatures`).
+#[no_mangle]
+pub extern "C" fn canon_agent_card_canonical_payload(
+    card_json: *const c_char,
+    card_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let card_json = unsafe { parse_text(card_json, card_json_len, "card_json") }?;
+        agent_card::canonical_payload(card_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Creates an A2A `AgentCardSignature` JSON object through the
+/// pluggable test backend.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_agent_card_sign(
+    card_json: *const c_char,
+    card_json_len: usize,
+    protected_header_json: *const c_char,
+    protected_header_json_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    unprotected_header_json: *const c_char,
+    unprotected_header_json_len: usize,
+    backend: *const c_char,
+    alg: *const c_char,
+    alg_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let card_json = unsafe { parse_text(card_json, card_json_len, "card_json") }?;
+        let protected_header = unsafe {
+            parse_text(
+                protected_header_json,
+                protected_header_json_len,
+                "protected_header_json",
+            )
+        }?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let unprotected = unsafe {
+            c_optional_text(
+                unprotected_header_json,
+                unprotected_header_json_len,
+                "unprotected_header_json",
+            )
+        }?;
+        let alg = unsafe { c_optional_text(alg, alg_len, "alg") }?;
+        let signature = agent_card::sign(
+            card_json,
+            protected_header,
+            private_key,
+            unprotected,
+            backend,
+            alg,
+        )
+        .map_err(abi_error)?;
+        signature
+            .to_json()
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Verifies an A2A `AgentCardSignature` JSON object against an Agent
+/// Card. Writes 1 or 0 to `out_verified`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_agent_card_verify(
+    card_json: *const c_char,
+    card_json_len: usize,
+    signature_json: *const c_char,
+    signature_json_len: usize,
+    public_key: *const c_char,
+    public_key_len: usize,
+    backend: *const c_char,
+    out_verified: *mut c_int,
+) -> CanonStatus {
+    ffi_status(|| {
+        if out_verified.is_null() {
+            return Err(AbiError::invalid("out_verified is NULL"));
+        }
+        let backend = c_parse_backend(backend)?;
+        let card_json = unsafe { parse_text(card_json, card_json_len, "card_json") }?;
+        let signature_json =
+            unsafe { parse_text(signature_json, signature_json_len, "signature_json") }?;
+        let public_key = unsafe { c_optional_bytes(public_key, public_key_len, "public_key") }?;
+        let verified = agent_card::verify(card_json, signature_json, public_key, None, backend)
+            .map_err(abi_error)?;
+        unsafe { *out_verified = c_int::from(verified) };
+        Ok(())
+    })
+}
+
+/// Lowercase hex SHA-256 `content_id` of an A2A signed receipt.
+#[no_mangle]
+pub extern "C" fn canon_signed_receipt_content_id(
+    receipt_json: *const c_char,
+    receipt_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let receipt_json = unsafe { parse_text(receipt_json, receipt_json_len, "receipt_json") }?;
+        signed_receipt::content_id(receipt_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// The JCS signature preimage of an A2A signed receipt.
+#[no_mangle]
+pub extern "C" fn canon_signed_receipt_signature_preimage(
+    receipt_json: *const c_char,
+    receipt_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let receipt_json = unsafe { parse_text(receipt_json, receipt_json_len, "receipt_json") }?;
+        signed_receipt::signature_preimage(receipt_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Signs an A2A signed receipt through the pluggable test backend.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn canon_signed_receipt_sign(
+    receipt_json: *const c_char,
+    receipt_json_len: usize,
+    private_key: *const c_char,
+    private_key_len: usize,
+    kid: *const c_char,
+    kid_len: usize,
+    signer_public_key: *const c_char,
+    signer_public_key_len: usize,
+    alg: *const c_char,
+    alg_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let receipt_json = unsafe { parse_text(receipt_json, receipt_json_len, "receipt_json") }?;
+        let private_key = unsafe { parse_bytes(private_key, private_key_len, "private_key") }?;
+        let kid = unsafe { parse_text(kid, kid_len, "kid") }?;
+        let signer_public_key = unsafe {
+            c_optional_text(
+                signer_public_key,
+                signer_public_key_len,
+                "signer_public_key",
+            )
+        }?;
+        let alg = unsafe { parse_text(alg, alg_len, "alg") }?;
+        signed_receipt::sign(
+            receipt_json,
+            private_key,
+            kid,
+            signer_public_key,
+            alg,
+            backend,
+        )
+        .map(String::into_bytes)
+        .map_err(abi_error)
+    })
+}
+
+/// Verifies an A2A signed receipt; returns JSON `{code, result, reason}`.
+#[no_mangle]
+pub extern "C" fn canon_signed_receipt_verify(
+    receipt_json: *const c_char,
+    receipt_json_len: usize,
+    did_documents_json: *const c_char,
+    did_documents_json_len: usize,
+    trusted_public_keys_json: *const c_char,
+    trusted_public_keys_json_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let receipt_json = unsafe { parse_text(receipt_json, receipt_json_len, "receipt_json") }?;
+        let did_documents_bundle = unsafe {
+            parse_text(
+                did_documents_json,
+                did_documents_json_len,
+                "did_documents_json",
+            )
+        }?;
+        let trusted_bundle = unsafe {
+            parse_text(
+                trusted_public_keys_json,
+                trusted_public_keys_json_len,
+                "trusted_public_keys_json",
+            )
+        }?;
+        let did_documents = c_did_documents(did_documents_bundle)?;
+        let trusted = c_trusted_keys(trusted_bundle)?;
+        let result = signed_receipt::verify(
+            receipt_json,
+            &did_documents,
+            trusted.as_deref(),
+            None,
+            backend,
+        );
+        Ok(json!({
+            "code": result.code(),
+            "result": result.result.as_str(),
+            "reason": result.reason,
+        })
+        .to_string()
+        .into_bytes())
+    })
+}
+
+/// The JCS bytes of a PQ hybrid delegation envelope without
+/// `signatures`.
+#[no_mangle]
+pub extern "C" fn canon_pq_delegation_canonical_bytes(
+    envelope_json: *const c_char,
+    envelope_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let envelope_json =
+            unsafe { parse_text(envelope_json, envelope_json_len, "envelope_json") }?;
+        pq_delegation::canonical_bytes(envelope_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// The binary PQ hybrid delegation signing preimage.
+#[no_mangle]
+pub extern "C" fn canon_pq_delegation_preimage(
+    envelope_json: *const c_char,
+    envelope_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let envelope_json =
+            unsafe { parse_text(envelope_json, envelope_json_len, "envelope_json") }?;
+        pq_delegation::preimage(envelope_json).map_err(abi_error)
+    })
+}
+
+/// The lowercase hex form of the PQ hybrid delegation signing preimage.
+#[no_mangle]
+pub extern "C" fn canon_pq_delegation_preimage_hex(
+    envelope_json: *const c_char,
+    envelope_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let envelope_json =
+            unsafe { parse_text(envelope_json, envelope_json_len, "envelope_json") }?;
+        pq_delegation::preimage_hex(envelope_json)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// The composite `shake256:` key identifier from hex-encoded public
+/// keys.
+#[no_mangle]
+pub extern "C" fn canon_pq_delegation_composite_kid(
+    ed25519_public_key_hex: *const c_char,
+    ed25519_public_key_hex_len: usize,
+    ml_dsa_65_public_key_hex: *const c_char,
+    ml_dsa_65_public_key_hex_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let ed = unsafe {
+            parse_text(
+                ed25519_public_key_hex,
+                ed25519_public_key_hex_len,
+                "ed25519_public_key_hex",
+            )
+        }?;
+        let ml = unsafe {
+            parse_text(
+                ml_dsa_65_public_key_hex,
+                ml_dsa_65_public_key_hex_len,
+                "ml_dsa_65_public_key_hex",
+            )
+        }?;
+        pq_delegation::composite_kid_hex(ed, ml)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Signs a PQ hybrid delegation envelope through the pluggable test
+/// backend.
+#[no_mangle]
+pub extern "C" fn canon_pq_delegation_sign(
+    envelope_json: *const c_char,
+    envelope_json_len: usize,
+    ed25519_private_key: *const c_char,
+    ed25519_private_key_len: usize,
+    ml_dsa_65_private_key: *const c_char,
+    ml_dsa_65_private_key_len: usize,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let envelope_json =
+            unsafe { parse_text(envelope_json, envelope_json_len, "envelope_json") }?;
+        let ed_private = unsafe {
+            parse_bytes(
+                ed25519_private_key,
+                ed25519_private_key_len,
+                "ed25519_private_key",
+            )
+        }?;
+        let ml_private = unsafe {
+            parse_bytes(
+                ml_dsa_65_private_key,
+                ml_dsa_65_private_key_len,
+                "ml_dsa_65_private_key",
+            )
+        }?;
+        pq_delegation::sign(envelope_json, ed_private, ml_private, backend)
+            .map(String::into_bytes)
+            .map_err(abi_error)
+    })
+}
+
+/// Verifies a PQ hybrid delegation envelope; returns the result string
+/// (`VALID`, `MALFORMED`, `KID_MISMATCH`, `SIGNATURE_INVALID` or
+/// `EXPIRED`).
+#[no_mangle]
+pub extern "C" fn canon_pq_delegation_verify(
+    envelope_json: *const c_char,
+    envelope_json_len: usize,
+    ed25519_public_key_hex: *const c_char,
+    ed25519_public_key_hex_len: usize,
+    ml_dsa_65_public_key_hex: *const c_char,
+    ml_dsa_65_public_key_hex_len: usize,
+    verification_time: i64,
+    backend: *const c_char,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let backend = c_parse_backend(backend)?;
+        let envelope_json =
+            unsafe { parse_text(envelope_json, envelope_json_len, "envelope_json") }?;
+        let ed_hex = unsafe {
+            parse_text(
+                ed25519_public_key_hex,
+                ed25519_public_key_hex_len,
+                "ed25519_public_key_hex",
+            )
+        }?;
+        let ml_hex = unsafe {
+            parse_text(
+                ml_dsa_65_public_key_hex,
+                ml_dsa_65_public_key_hex_len,
+                "ml_dsa_65_public_key_hex",
+            )
+        }?;
+        let ed_public =
+            canon_rs::data_integrity::multibase::decode_hex(ed_hex).map_err(|error| {
+                AbiError::invalid(format!("invalid ed25519 public key hex: {error}"))
+            })?;
+        let ml_public =
+            canon_rs::data_integrity::multibase::decode_hex(ml_hex).map_err(|error| {
+                AbiError::invalid(format!("invalid ml_dsa_65 public key hex: {error}"))
+            })?;
+        let result = pq_delegation::verify(
+            envelope_json,
+            &ed_public,
+            &ml_public,
+            verification_time,
+            backend,
+        );
+        Ok(result.as_str().as_bytes().to_vec())
+    })
 }

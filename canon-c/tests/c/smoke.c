@@ -166,6 +166,69 @@ static void expect_error(canon_result *result, canon_status expected,
   canon_result_free(result);
 }
 
+
+/* Decode a lowercase hex string into bytes; returns the byte count. */
+static size_t unhex(const char *hex, unsigned char *out) {
+  size_t n = strlen(hex);
+  size_t i;
+  for (i = 0; i + 1 < n; i += 2) {
+    unsigned int byte = 0;
+    sscanf(hex + i, "%2x", &byte);
+    out[i / 2] = (unsigned char)byte;
+  }
+  return n / 2;
+}
+
+/* Expect an OK result whose binary payload equals the given hex bytes. */
+static void expect_ok_hex(canon_result *result, const char *expected_hex,
+                          const char *label) {
+  static unsigned char expected[1024];
+  size_t len = 0;
+  const char *data = ok_data(result, &len, label);
+  size_t expected_len = unhex(expected_hex, expected);
+  if (data != NULL) {
+    if (expected_len >= sizeof(expected)) {
+      fprintf(stderr, "FAIL %s: expected hex too long\n", label);
+      failures++;
+    } else if (len != expected_len ||
+               memcmp(data, expected, expected_len) != 0) {
+      fprintf(stderr, "FAIL %s: binary payload does not match expected hex\n",
+              label);
+      failures++;
+    }
+  }
+  canon_result_free(result);
+}
+
+/* Extract a flat string member from a compact JSON object. */
+static int json_string_field(const char *json, size_t json_len,
+                             const char *field, char *out, size_t out_cap) {
+  char pattern[128];
+  size_t pattern_len;
+  size_t i;
+  snprintf(pattern, sizeof(pattern), "\"%s\":\"", field);
+  pattern_len = strlen(pattern);
+  if (pattern_len > json_len) {
+    return 0;
+  }
+  for (i = 0; i + pattern_len <= json_len; i++) {
+    if (memcmp(json + i, pattern, pattern_len) == 0) {
+      size_t start = i + pattern_len;
+      size_t end = start;
+      while (end < json_len && json[end] != '"') {
+        end++;
+      }
+      if (end >= json_len || end - start + 1 > out_cap) {
+        return 0;
+      }
+      memcpy(out, json + start, end - start);
+      out[end - start] = '\0';
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* patch_apply(from, patch_generate(from, to)) must equal the canonical form
  * of to (the round-trip property of the patch layer). */
 static void expect_patch_round_trip(const char *format, const char *from,
@@ -753,6 +816,691 @@ int main(void) {
       expect_error(
           canon_jsonl_canonical_form("1\nnope\n", strlen("1\nnope\n"), 0),
           CANON_ERROR_PARSE, "malformed jsonl line");
+    }
+  }
+
+
+  /* -- wave-2 signing preimages: COSE, SCITT, C2PA (#64) --------------- */
+  {
+    static const char private_key[] = "smoke-cose-key";
+    static const char ed_pub_hex[] =
+        "71cb7794ea13ab2b6ac6aceb20766f06c82999526862a80c3d049684ef07e209";
+    static const char backend[] = "test";
+    unsigned char ed_pub[64];
+    size_t ed_pub_len = unhex(ed_pub_hex, ed_pub);
+
+    /* COSE: protected header, WG Sig_structure vector, Sign1 round-trip. */
+    {
+      static const char protected_ed[] = "\xa1\x01\x27";
+      static const char protected_wg[] = "\xa2\x01\x27\x03\x00";
+      static const char payload[] = "This is the content.";
+
+      expect_ok_hex(canon_cose_protected_header_encode(
+                        protected_ed, sizeof(protected_ed) - 1),
+                    "a10127", "cose protected header encode");
+      expect_ok_hex(
+          canon_cose_sig_structure(payload, strlen(payload), protected_wg,
+                                   sizeof(protected_wg) - 1, NULL, 0),
+          "846a5369676e61747572653145a2012703004054546869732069732074686520"
+          "636f6e74656e742e",
+          "cose sig_structure eddsa vector");
+
+      {
+        canon_result *cose = canon_cose_sign1_create(
+            payload, strlen(payload), protected_wg, sizeof(protected_wg) - 1,
+            private_key, strlen(private_key), NULL, 0, NULL, 0, 0, 1, backend);
+        size_t msg_len = 0;
+        const char *msg = ok_data(cose, &msg_len, "cose sign1 create");
+        if (msg != NULL) {
+          static const char *const valid_needles[] = {"\"valid\":true",
+                                                       "\"reason\":null"};
+          static const char *const invalid_needles[] = {
+              "\"valid\":false", "\"reason\":\"invalid_signature\""};
+          unsigned char tampered[512];
+          expect_ok_contains(canon_cose_sign1_verify(
+                                 msg, msg_len, (const char *)ed_pub, ed_pub_len,
+                                 NULL, 0, backend),
+                             valid_needles, 2, "cose sign1 verify");
+          CHECK(msg_len < sizeof(tampered));
+          if (msg_len < sizeof(tampered)) {
+            memcpy(tampered, msg, msg_len);
+            tampered[msg_len - 1] ^= 0x01;
+            expect_ok_contains(
+                canon_cose_sign1_verify((const char *)tampered, msg_len,
+                                        (const char *)ed_pub, ed_pub_len, NULL,
+                                        0, backend),
+                invalid_needles, 2, "cose sign1 tamper");
+          }
+        }
+        canon_result_free(cose);
+      }
+
+      {
+        canon_result *detached = canon_cose_sign1_create(
+            payload, strlen(payload), protected_wg, sizeof(protected_wg) - 1,
+            private_key, strlen(private_key), NULL, 0, NULL, 0, 1, 1,
+            backend);
+        size_t detached_len = 0;
+        const char *detached_msg =
+            ok_data(detached, &detached_len, "cose detached create");
+        if (detached_msg != NULL) {
+          static const char *const missing_needles[] = {
+              "\"valid\":false", "\"reason\":\"missing_payload\""};
+          static const char *const valid_needles[] = {"\"valid\":true"};
+          expect_ok_contains(
+              canon_cose_sign1_verify(detached_msg, detached_len,
+                                      (const char *)ed_pub, ed_pub_len, NULL,
+                                      0, backend),
+              missing_needles, 2, "cose detached without payload");
+          expect_ok_contains(
+              canon_cose_sign1_verify_detached(
+                  detached_msg, detached_len, (const char *)ed_pub, ed_pub_len,
+                  payload, strlen(payload), NULL, 0, backend),
+              valid_needles, 1, "cose verify detached");
+        }
+        canon_result_free(detached);
+      }
+    }
+
+    /* C2PA claim CBOR, digest, sig_structure and sign/verify. */
+    {
+      static const char protected_ed[] = "\xa1\x01\x27";
+      static const char claim[] = "\xa1\x61\x61\x01";
+      static const char altered_claim[] = "\xa1\x61\x62\x01";
+      static const char *const valid_needles[] = {"\"valid\":true"};
+      static const char *const invalid_needles[] = {
+          "\"valid\":false", "\"reason\":\"invalid_signature\""};
+
+      expect_ok_hex(
+          canon_c2pa_claim_cbor(claim, sizeof(claim) - 1), "a1616101",
+          "c2pa claim cbor");
+      expect_ok_str(
+          canon_c2pa_claim_digest(claim, sizeof(claim) - 1),
+          "eb989b4a620fd259ae02181bdab4fc3eb6dc6b45eb7322999bb1416bce318926",
+          "c2pa claim digest");
+      expect_ok_hex(
+          canon_c2pa_sig_structure(claim, sizeof(claim) - 1, protected_ed,
+                                   sizeof(protected_ed) - 1),
+          "846a5369676e61747572653143a101274044a1616101",
+          "c2pa sig_structure");
+
+      {
+        canon_result *signature = canon_c2pa_sign_claim(
+            claim, sizeof(claim) - 1, protected_ed,
+            sizeof(protected_ed) - 1, private_key, strlen(private_key), NULL,
+            0, backend);
+        size_t signature_len = 0;
+        const char *signature_data =
+            ok_data(signature, &signature_len, "c2pa sign claim");
+        if (signature_data != NULL) {
+          expect_ok_contains(
+              canon_c2pa_verify_claim(claim, sizeof(claim) - 1,
+                                      signature_data, signature_len,
+                                      (const char *)ed_pub, ed_pub_len,
+                                      backend),
+              valid_needles, 1, "c2pa verify claim");
+          expect_ok_contains(
+              canon_c2pa_verify_claim(altered_claim,
+                                      sizeof(altered_claim) - 1,
+                                      signature_data, signature_len,
+                                      (const char *)ed_pub, ed_pub_len,
+                                      backend),
+              invalid_needles, 2, "c2pa verify altered claim");
+        }
+        canon_result_free(signature);
+      }
+    }
+
+    /* SCITT: proof content, Signed Statement and inclusion receipt. */
+    {
+      static const char payload[] = "statement payload";
+      static const char issuer[] = "https://issuer.example";
+      static const char subject[] = "https://subject.example";
+      static const char scitt_protected[] =
+          "\xa2\x01\x27\x04\x45"
+          "key-1";
+      char hash1[65];
+      char hash2[65];
+      const char *paths[2];
+      char expected[160];
+      size_t i;
+      for (i = 0; i < 64; i++) {
+        hash1[i] = (i % 2 == 0) ? '0' : '2';
+        hash2[i] = (i % 2 == 0) ? '0' : '3';
+      }
+      hash1[64] = '\0';
+      hash2[64] = '\0';
+      paths[0] = hash1;
+      paths[1] = hash2;
+
+      snprintf(expected, sizeof(expected), "830807825820%s5820%s", hash1,
+               hash2);
+      expect_ok_hex(canon_scitt_inclusion_proof_content(8, 7, paths, 2),
+                    expected, "scitt inclusion proof content");
+      snprintf(expected, sizeof(expected), "830408815820%s", hash1);
+      expect_ok_hex(canon_scitt_consistency_proof_content(4, 8, paths, 1),
+                    expected, "scitt consistency proof content");
+
+      {
+        canon_result *preimage = canon_scitt_signed_statement_sig_structure(
+            payload, strlen(payload), issuer, strlen(issuer), subject,
+            strlen(subject), scitt_protected,
+            sizeof(scitt_protected) - 1, NULL, 0, NULL, 0);
+        size_t pre_len = 0;
+        const char *pre =
+            ok_data(preimage, &pre_len, "scitt statement sig_structure");
+        if (pre != NULL) {
+          CHECK(pre_len > 12);
+          CHECK((unsigned char)pre[0] == 0x84);
+          CHECK((unsigned char)pre[1] == 0x6a);
+          CHECK(memcmp(pre + 2, "Signature1", 10) == 0);
+        }
+        canon_result_free(preimage);
+      }
+
+      {
+        canon_result *statement = canon_scitt_signed_statement(
+            payload, strlen(payload), issuer, strlen(issuer), subject,
+            strlen(subject), scitt_protected, sizeof(scitt_protected) - 1,
+            private_key, strlen(private_key), NULL, 0, 0, NULL, 0, backend);
+        size_t statement_len = 0;
+        const char *statement_data =
+            ok_data(statement, &statement_len, "scitt signed statement");
+        if (statement_data != NULL) {
+          static const char *const valid_needles[] = {"\"valid\":true"};
+          expect_ok_contains(
+              canon_scitt_verify_signed_statement(
+                  statement_data, statement_len, (const char *)ed_pub,
+                  ed_pub_len, NULL, 0, backend),
+              valid_needles, 1, "scitt verify signed statement");
+        }
+        canon_result_free(statement);
+      }
+
+      {
+        canon_result *detached = canon_scitt_signed_statement(
+            payload, strlen(payload), issuer, strlen(issuer), subject,
+            strlen(subject), scitt_protected, sizeof(scitt_protected) - 1,
+            private_key, strlen(private_key), NULL, 0, 1, NULL, 0, backend);
+        size_t detached_len = 0;
+        const char *detached_data =
+            ok_data(detached, &detached_len, "scitt detached statement");
+        if (detached_data != NULL) {
+          static const char *const valid_needles[] = {"\"valid\":true"};
+          expect_ok_contains(
+              canon_scitt_verify_signed_statement_detached(
+                  detached_data, detached_len, (const char *)ed_pub, ed_pub_len,
+                  payload, strlen(payload), NULL, 0, backend),
+              valid_needles, 1, "scitt verify detached statement");
+        }
+        canon_result_free(detached);
+      }
+
+      {
+        unsigned char root[32];
+        unsigned char wrong_root[32];
+        memset(root, 7, sizeof(root));
+        memset(wrong_root, 9, sizeof(wrong_root));
+        canon_result *receipt = canon_scitt_inclusion_receipt(
+            (const char *)root, sizeof(root), issuer, strlen(issuer), subject,
+            strlen(subject), scitt_protected, sizeof(scitt_protected) - 1,
+            private_key, strlen(private_key), 8, 7, paths, 2, NULL, 0, 1,
+            NULL, 0, backend);
+        size_t receipt_len = 0;
+        const char *receipt_data =
+            ok_data(receipt, &receipt_len, "scitt inclusion receipt");
+        if (receipt_data != NULL) {
+          static const char *const valid_needles[] = {"\"valid\":true"};
+          static const char *const invalid_needles[] = {
+              "\"valid\":false", "\"reason\":\"invalid_signature\""};
+          expect_ok_contains(
+              canon_scitt_verify_receipt_detached(
+                  receipt_data, receipt_len, (const char *)ed_pub, ed_pub_len,
+                  (const char *)root, sizeof(root), NULL, 0, backend),
+              valid_needles, 1, "scitt verify inclusion receipt");
+          expect_ok_contains(
+              canon_scitt_verify_receipt_detached(
+                  receipt_data, receipt_len, (const char *)ed_pub, ed_pub_len,
+                  (const char *)wrong_root, sizeof(wrong_root), NULL, 0,
+                  backend),
+              invalid_needles, 2, "scitt verify wrong-root receipt");
+        }
+        canon_result_free(receipt);
+      }
+    }
+
+    /* Data Integrity (#65): proof configuration, hash data, proof round-trip. */
+    {
+      static const char contexts[] = "{}";
+      static const char document[] =
+          "{\"@context\":{\"@vocab\":\"https://example.org/\"},"
+          "\"id\":\"urn:example:doc\",\"description\":\"hello\"}";
+      static const char options[] =
+          "{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"eddsa-jcs-2022\","
+          "\"created\":\"2023-02-24T23:38:38Z\","
+          "\"verificationMethod\":\"did:example:1#key-1\","
+          "\"proofPurpose\":\"assertionMethod\"}";
+      static const char cryptosuite[] = "eddsa-jcs-2022";
+      static const char *const config_needles[] = {
+          "\"cryptosuite\":\"eddsa-jcs-2022\""};
+      static const char *const doc_needles[] = {"\"@context\":",
+                                                 "\"description\":\"hello\""};
+      static const char *const valid_needles[] = {"\"verified\":true"};
+      static const char *const invalid_needles[] = {
+          "\"verified\":false", "\"reason\":\"verification_failed\""};
+      char proof_text[1024];
+      char secured[2048];
+      char tampered[2048];
+
+      expect_ok_contains(
+          canon_data_integrity_proof_configuration(
+              document, strlen(document), options, strlen(options), "", 0,
+              contexts, strlen(contexts)),
+          config_needles, 1, "data integrity proof configuration");
+      expect_ok_contains(
+          canon_data_integrity_transformed_document(
+              document, strlen(document), cryptosuite, strlen(cryptosuite),
+              contexts, strlen(contexts)),
+          doc_needles, 2, "data integrity transformed document");
+      {
+        canon_result *hex = canon_data_integrity_hash_data_hex(
+            document, strlen(document), options, strlen(options), "", 0,
+            contexts, strlen(contexts));
+        size_t hex_len = 0;
+        const char *hex_data =
+            ok_data(hex, &hex_len, "data integrity hash data hex");
+        if (hex_data != NULL) {
+          CHECK(hex_len == 128);
+        }
+        canon_result_free(hex);
+      }
+
+      {
+        canon_result *proof = canon_data_integrity_create_proof(
+            document, strlen(document), options, strlen(options), private_key,
+            strlen(private_key), "", 0, contexts, strlen(contexts), backend);
+        size_t proof_len = 0;
+        const char *proof_data =
+            ok_data(proof, &proof_len, "data integrity create proof");
+        if (proof_data != NULL) {
+          CHECK(contains(proof_data, proof_len, "\"proofValue\":\"z"));
+          CHECK(proof_len < sizeof(proof_text));
+          if (proof_len < sizeof(proof_text)) {
+            memcpy(proof_text, proof_data, proof_len);
+            proof_text[proof_len] = '\0';
+            snprintf(secured, sizeof(secured),
+                     "{\"@context\":{\"@vocab\":\"https://example.org/\"},"
+                     "\"id\":\"urn:example:doc\",\"description\":\"hello\","
+                     "\"proof\":%s}",
+                     proof_text);
+            snprintf(tampered, sizeof(tampered),
+                     "{\"@context\":{\"@vocab\":\"https://example.org/\"},"
+                     "\"id\":\"urn:example:doc\",\"description\":\"goodbye\","
+                     "\"proof\":%s}",
+                     proof_text);
+            expect_ok_contains(
+                canon_data_integrity_verify_proof(
+                    secured, strlen(secured), (const char *)ed_pub, ed_pub_len,
+                    contexts, strlen(contexts), backend),
+                valid_needles, 1, "data integrity verify proof");
+            expect_ok_contains(
+                canon_data_integrity_verify_proof(
+                    tampered, strlen(tampered), (const char *)ed_pub,
+                    ed_pub_len, contexts, strlen(contexts), backend),
+                invalid_needles, 2, "data integrity verify tampered proof");
+          }
+        }
+        canon_result_free(proof);
+      }
+    }
+
+    /* JWS, A2A Agent Card, signed receipt and PQ delegation (#66). */
+    {
+      static const char header[] = "{\"alg\":\"EdDSA\",\"kid\":\"key-1\"}";
+      static const char payload[] = "{\"b\":1,\"a\":[true,null]}";
+      static const char encoded_expected[] =
+          "eyJhbGciOiJFZERTQSIsImtpZCI6ImtleS0xIn0";
+      static const char signing_input_expected[] =
+          "eyJhbGciOiJFZERTQSIsImtpZCI6ImtleS0xIn0."
+          "eyJhIjpbdHJ1ZSxudWxsXSwiYiI6MX0";
+
+      expect_ok_str(canon_jws_encode_protected_header(header, strlen(header)),
+                    encoded_expected, "jws encode protected header");
+      expect_ok_str(canon_jws_decode_protected_header(
+                        encoded_expected, strlen(encoded_expected)),
+                    header, "jws decode protected header");
+      expect_ok_str(
+          canon_jws_signing_input(header, strlen(header), payload,
+                                  strlen(payload)),
+          signing_input_expected, "jws signing input");
+      {
+        char expected_raw[256];
+        snprintf(expected_raw, sizeof(expected_raw), "%s.cmF3",
+                 encoded_expected);
+        expect_ok_str(canon_jws_signing_input_bytes(
+                          header, strlen(header), "raw", 3),
+                      expected_raw, "jws signing input bytes");
+      }
+
+      {
+        canon_result *signed_result = canon_jws_sign(
+            header, strlen(header), payload, strlen(payload), private_key,
+            strlen(private_key), backend, "", 0);
+        size_t signed_len = 0;
+        const char *signed_data =
+            ok_data(signed_result, &signed_len, "jws sign");
+        if (signed_data != NULL) {
+          char protected_buf[256];
+          char signature_buf[256];
+          static const char tampered_payload[] = "{\"a\":[false],\"b\":1}";
+          int verified = -1;
+          protected_buf[0] = '\0';
+          signature_buf[0] = '\0';
+          CHECK(json_string_field(signed_data, signed_len, "protected",
+                                  protected_buf, sizeof(protected_buf)));
+          CHECK(json_string_field(signed_data, signed_len, "signature",
+                                  signature_buf, sizeof(signature_buf)));
+          if (protected_buf[0] != '\0' && signature_buf[0] != '\0') {
+            CHECK(strcmp(protected_buf, encoded_expected) == 0);
+            CHECK(canon_jws_verify(protected_buf, strlen(protected_buf),
+                                   payload, strlen(payload), signature_buf,
+                                   strlen(signature_buf),
+                                   (const char *)ed_pub, ed_pub_len, backend,
+                                   &verified) == CANON_OK);
+            CHECK(verified == 1);
+            verified = -1;
+            CHECK(canon_jws_verify(protected_buf, strlen(protected_buf),
+                                   tampered_payload, strlen(tampered_payload),
+                                   signature_buf, strlen(signature_buf),
+                                   (const char *)ed_pub, ed_pub_len, backend,
+                                   &verified) == CANON_OK);
+            CHECK(verified == 0);
+          }
+        }
+        canon_result_free(signed_result);
+      }
+
+      {
+        canon_result *raw_result = canon_jws_sign_bytes(
+            header, strlen(header), "raw", 3, private_key, strlen(private_key),
+            backend, "", 0);
+        size_t raw_len = 0;
+        const char *raw_data = ok_data(raw_result, &raw_len, "jws sign bytes");
+        if (raw_data != NULL) {
+          char protected_buf[256];
+          char signature_buf[256];
+          int verified = -1;
+          protected_buf[0] = '\0';
+          signature_buf[0] = '\0';
+          CHECK(json_string_field(raw_data, raw_len, "protected",
+                                  protected_buf, sizeof(protected_buf)));
+          CHECK(json_string_field(raw_data, raw_len, "signature",
+                                  signature_buf, sizeof(signature_buf)));
+          if (protected_buf[0] != '\0' && signature_buf[0] != '\0') {
+            CHECK(canon_jws_verify_bytes(
+                      protected_buf, strlen(protected_buf), "raw", 3,
+                      signature_buf, strlen(signature_buf),
+                      (const char *)ed_pub, ed_pub_len, backend,
+                      &verified) == CANON_OK);
+            CHECK(verified == 1);
+            verified = -1;
+            CHECK(canon_jws_verify_bytes(
+                      protected_buf, strlen(protected_buf), "rax", 3,
+                      signature_buf, strlen(signature_buf),
+                      (const char *)ed_pub, ed_pub_len, backend,
+                      &verified) == CANON_OK);
+            CHECK(verified == 0);
+          }
+        }
+        canon_result_free(raw_result);
+      }
+
+      /* A2A Agent Card. */
+      {
+        static const char card[] =
+            "{\"name\":\"Agent\",\"description\":\"Planner\","
+            "\"version\":\"1.0\"}";
+        static const char card_canonical[] =
+            "{\"description\":\"Planner\",\"name\":\"Agent\","
+            "\"version\":\"1.0\"}";
+        static const char card_header[] =
+            "{\"alg\":\"EdDSA\",\"typ\":\"JOSE\","
+            "\"kid\":\"did:web:issuer.example#key-1\"}";
+        static const char other_card[] =
+            "{\"name\":\"Other\",\"description\":\"Planner\","
+            "\"version\":\"1.0\"}";
+        expect_ok_str(canon_agent_card_canonical_payload(card, strlen(card)),
+                      card_canonical, "agent card canonical payload");
+        canon_result *card_sig = canon_agent_card_sign(
+            card, strlen(card), card_header, strlen(card_header), private_key,
+            strlen(private_key), NULL, 0, backend, "", 0);
+        size_t card_sig_len = 0;
+        const char *card_sig_data =
+            ok_data(card_sig, &card_sig_len, "agent card sign");
+        if (card_sig_data != NULL) {
+          int verified = -1;
+          CHECK(canon_agent_card_verify(
+                    card, strlen(card), card_sig_data, card_sig_len,
+                    (const char *)ed_pub, ed_pub_len, backend,
+                    &verified) == CANON_OK);
+          CHECK(verified == 1);
+          verified = -1;
+          CHECK(canon_agent_card_verify(
+                    other_card, strlen(other_card), card_sig_data,
+                    card_sig_len, (const char *)ed_pub, ed_pub_len, backend,
+                    &verified) == CANON_OK);
+          CHECK(verified == 0);
+        }
+        canon_result_free(card_sig);
+      }
+
+      /* A2A signed receipt. */
+      {
+        static const char body[] =
+            "{\"schema\":\"a2a.signed-receipt/0.1\","
+            "\"issuer\":\"did:web:issuer.example\",\"task_id\":\"task-1\","
+            "\"claims\":[],\"issued_at\":\"2026-09-28T00:00:00Z\"}";
+        static const char kid[] = "did:web:issuer.example#key-1";
+        canon_result *sealed_result = canon_signed_receipt_sign(
+            body, strlen(body), private_key, strlen(private_key), kid,
+            strlen(kid), NULL, 0, "Ed25519", 7, backend);
+        size_t sealed_len = 0;
+        const char *sealed_data =
+            ok_data(sealed_result, &sealed_len, "signed receipt sign");
+        if (sealed_data != NULL) {
+          char sealed[2048];
+          char sealed_content_id[128];
+          CHECK(sealed_len < sizeof(sealed));
+          if (sealed_len < sizeof(sealed)) {
+            memcpy(sealed, sealed_data, sealed_len);
+            sealed[sealed_len] = '\0';
+            sealed_content_id[0] = '\0';
+            CHECK(json_string_field(sealed, sealed_len, "content_id",
+                                    sealed_content_id,
+                                    sizeof(sealed_content_id)));
+            {
+              canon_result *cid =
+                  canon_signed_receipt_content_id(sealed, sealed_len);
+              size_t cid_len = 0;
+              const char *cid_data =
+                  ok_data(cid, &cid_len, "signed receipt content id");
+              if (cid_data != NULL && sealed_content_id[0] != '\0') {
+                CHECK(cid_len == strlen(sealed_content_id));
+                if (cid_len == strlen(sealed_content_id)) {
+                  CHECK(memcmp(cid_data, sealed_content_id, cid_len) == 0);
+                }
+              }
+              canon_result_free(cid);
+            }
+            {
+              canon_result *pre =
+                  canon_signed_receipt_signature_preimage(sealed, sealed_len);
+              size_t pre_len = 0;
+              const char *pre_data =
+                  ok_data(pre, &pre_len, "signed receipt preimage");
+              if (pre_data != NULL) {
+                CHECK(pre_len > 2 && pre_data[0] == '{');
+              }
+              canon_result_free(pre);
+            }
+            {
+              char did_docs[1024];
+              static const char *const receipt_needles[] = {
+                  "\"code\":\"VALID\"", "\"reason\":\"key_resolved\""};
+              snprintf(did_docs, sizeof(did_docs),
+                       "{\"did:web:issuer.example\":{\"id\":"
+                       "\"did:web:issuer.example\",\"verificationMethod\":[{"
+                       "\"id\":\"did:web:issuer.example#key-1\",\"type\":"
+                       "\"JsonWebKey2020\",\"publicKeyHex\":\"%s\"}]}}",
+                       ed_pub_hex);
+              expect_ok_contains(
+                  canon_signed_receipt_verify(sealed, sealed_len, did_docs,
+                                              strlen(did_docs), "[]", 2,
+                                              backend),
+                  receipt_needles, 2, "signed receipt verify");
+            }
+          }
+        }
+        canon_result_free(sealed_result);
+      }
+
+      /* PQ hybrid delegation. */
+      {
+        static const char ml_priv[] = "smoke-pq-key";
+        static const char ml_pub_hex[] =
+    "d191ffb02c7e8b51307f5086e8fc45d7509d8fd8d8213f62eea5bbc0ba7af481e4fc0d61fc02e42c4b5e4156320e60af"
+    "8ddd255ee20213addc226fd37467e8e45b957b72ff818432f95aeba2a6964a1a4f25cb597b43122332d399503f4618a7"
+    "8495e562d0ec05339c9ac4ce25df6689c9a79a9e51f13fb06e807224440ed90c4c36efbccc82d0b96cccdf560b3e3a24"
+    "652c25b5b9dec299ac31fa644f4ead4378cf4a625eff60ea9f8782e8bd28692b3dbd3047bc9f068163725dfe35714738"
+    "ba7b8740281732297091069a0e39ed0cbf8e6c8a6cb8a30c53137f32e7f3a7743827b6e26b6f337145d5f4aa599e643a"
+    "80a8ed2aa573fdf6de3e7ed3ee8c223c0b439dd4969c917c0c3ffc49399b69f6db2a25ade16dbdff8cfe377835494e01"
+    "2cfb7e5e4f24b5953b824ffc26fb2b0b5f67ee5f129e13a1644fe6e028cf648a04f96b728add3afa269ddc737a770d85"
+    "620c4ab365c77740e67568c4fa42d64d317921a158e630f41324df0d0b3b703619b7a5bd587c9a22754f7a14dd35f0f5"
+    "69edad08ea3305af8c0c07cab7cd35c91b3c3947a883ffafdb5a4faa067731984708380213d577effa7201b0478213b3"
+    "ea99f18c436f04841ef54a8676925262d1949dfb6ab542d6a862579b85f0866f03732d8509f03bc0d9c6d569ae7ca000"
+    "e971bfbec3a85128d6df7184578bcbd2e64fab65b8bc7061703eb9ed12297e88faf0b9aa820136d7fe414f7d84456b35"
+    "d5ea43b3d6cdddd20c0acd6bb4119ed8cfac0be0ef820b41e4cc7836bb7a4622dc60702a33cfb6268265fd59e2fe2edf"
+    "aed1a6851e701a166b14fa9b54f79d3fc1c8df14107d38892a193c51b6587cac0d3c6e120bcd0a7407d1861d002ecd27"
+    "fa73c6bb5de721f3644cd7e582b68703d207cd71ae58a2a9ec28f89e9e3f6b59baa125d19dc4b9dbfb3c8f658e7b0ede"
+    "21f70d519fd6063874a2f449d4324443053b5eea3723bf7f534901b1cd62f00af99ce8e72ef8d85b851a7f6ca83a9677"
+    "903fe08281739dced56410e03d5a99e5b19a9b5e33af096068279ac6540da914f7d43514d9a6005c05e5e7b62fcf68c9"
+    "7af31d7a29c4952e7ab418de5f4fea8f0d6a11ad434aa1ac954c54c187b03b70baf6ea83c8bbdb716614eb8ee6d18636"
+    "e64a5a4d5dd6ae3e24a2553606dbe83454eac165a70d1936f19c58823cd5460e194661e14fe012bd691184a6d74cb4e1"
+    "102d8aeff940fe9df024be5068c13c16557832e9e76de85ab0a91e2113a8bf08c2aa32428e5bb599e5d8742b92f29467"
+    "886c1b2891e60dd401cf8b43776a20a8a59cbfbe00d72ff4decb1e9a8e834176507658f13395d9418e577857bda88e22"
+    "f6eb7f8c8d1a2ca788f6a4014ef93ce4abafb9108b1e9d1289e41ed593bf8545cb7fd90c7c176bfb80b47f71b6344c58"
+    "64523e7ec511e76545f4e4d5d459ac721bd0e6b1e672145d9fa21d9b0f40f78dab00b6a8c060446877fe7891a8037eb8"
+    "3947788ca48126b9839184d0b892b682fda1c82590a3a5c01e07a0c0de242d09dd550e9a4d04f0c75cb5a5042084c310"
+    "2324ebff7c4919de846964cebcbb3ddb29f05885e9aa93cba577dd2013426b8bafea5d7d799a4325a09141524c0b5a87"
+    "fae20e94180c9e84ccec67665a50cfe434ea1f327cbdddb0e418c07d76176e2774bb2cf6de29cfeb32b3deefd4a80a08"
+    "7ea3ced46cfff9bd3a47abd5c366506688f83006abb4578534ce453a7e7d755364be56b5d640d1aa603998b4dabdec69"
+    "b8efc196b5aeb8a79a6e722985e427c7aa6842a5e65ac9ac228083fb291c4704fa2bcc53ff3190e1b9581d4d870a0d57"
+    "9b3c463a68e79fade829c1f857bac445b20fb17fdb4fcf8d211e10c7d754b254b0c82c421fe8cf6df7264640d5957be2"
+    "066cfb11ccef52233dd74de1f8f8e768a9f1a2b9a355f5d1b72c5ac2ccc02bc68f3fc8585c3613723592a400e5b47bce"
+    "1bcc34f70db9688e11a13105cd408caf352f1756db01f4b8747615fea3544ddfea8904c215594367787a51ee182913dd"
+    "0ec0856345809cef256f2a068420ceaf539ac02483eb238a90aca94291f5ba1f6f53481406ee7ca991df8474d4a26b12"
+    "a49431255cd60fc43c9d91380517f84edb91977320da0e34f46b2cb311b65843a72f70780f6a97a608e8222655154cbf"
+    "3c561d185dab817f64922f6044cf3359e91e3d06e42d6855ac2baa510d0e92dcb3d8917404ee8d8ed8bb0b4f9d07e83a"
+    "ff6ed4284ab7f5eaab3bb5388f95c64c70c4672601905e8f5a2c055bd569dcbc5c976b148755a94e43a49b1945845a66"
+    "82cec4159d087748a0d57be37c3c400d4fa37a3eb22bbd41db96e21e46fbec22ef81b232601169a40eaa07187a641392"
+    "e7362c7678ae30ab37c8d35ad5da960bf16ae4edab94e6a7537d73eb93596797d6be578784ffc5b805e19ba5a85223a8"
+    "36dbeceec739d85d3907b1d8f5ca4047287b177a8fa19acbdb4aaa1be2031310bf3158b0e0496e1e25e0c5abffd919d9"
+    "2a81a30ba823513045d583740d2314222fc07a517d1093228ee11ecb8390285e3a5860a96e1f04c130d15d37d6511c53"
+    "28d7689a0bf0d8e5341963b6b9415265a27dc3d4c6a29db2b9281d6b85dd3fe42d30ccf21590621ac0291be7aeea86b0"
+    "c402847e1dfcd0c7f87203cd72c35eb93cbc6a9158d5e86d5aebeedcafd67fa5cd0efceff51e585310b6dc0821037acd"
+    "636523a7bcab22ada231ac9ade926fafb6bad4548fcb84556340a37a5c97efd9";
+        static const char domain[] = "PQ-AGENTIC-DELEGATION-V1";
+        static const char *const preimage_hex_needles[] = {
+            "50512d4147454e5449432d44454c45474154494f4e2d563100"};
+        unsigned char ml_pub[2048];
+        size_t ml_pub_len = unhex(ml_pub_hex, ml_pub);
+        char composite[128];
+        char envelope[1400];
+        CHECK(ml_pub_len == 1952);
+        composite[0] = '\0';
+        {
+          canon_result *kid_result = canon_pq_delegation_composite_kid(
+              ed_pub_hex, strlen(ed_pub_hex), ml_pub_hex, strlen(ml_pub_hex));
+          size_t kid_len = 0;
+          const char *kid_data =
+              ok_data(kid_result, &kid_len, "pq composite kid");
+          if (kid_data != NULL) {
+            CHECK(kid_len > 9 && memcmp(kid_data, "shake256:", 9) == 0);
+            CHECK(kid_len < sizeof(composite));
+            if (kid_len < sizeof(composite)) {
+              memcpy(composite, kid_data, kid_len);
+              composite[kid_len] = '\0';
+            }
+          }
+          canon_result_free(kid_result);
+        }
+        CHECK(composite[0] != '\0');
+        if (composite[0] != '\0') {
+          snprintf(
+              envelope, sizeof(envelope),
+              "{\"pq_profile\":\"durga-pquip-agentic-v1\",\"suite_id\":"
+              "\"HYBRID-ED25519-MLDSA65-SHAKE256\",\"policy_epoch\":1,"
+              "\"policy_manifest_sha256\":\"00\",\"invoker_pq_kid\":\"%s\","
+              "\"hop_chain_digests\":[],\"effective_scope\":[],"
+              "\"clean_context_root\":\"sha256:00\",\"iat\":100,\"exp\":200,"
+              "\"nonce\":\"n1\"}",
+              composite);
+          {
+            canon_result *canonical = canon_pq_delegation_canonical_bytes(
+                envelope, strlen(envelope));
+            size_t clen = 0;
+            const char *cdata =
+                ok_data(canonical, &clen, "pq canonical bytes");
+            if (cdata != NULL) {
+              CHECK(clen > 2 && cdata[0] == '{');
+            }
+            canon_result_free(canonical);
+          }
+          {
+            canon_result *pre =
+                canon_pq_delegation_preimage(envelope, strlen(envelope));
+            size_t plen = 0;
+            const char *pdata = ok_data(pre, &plen, "pq preimage");
+            if (pdata != NULL) {
+              CHECK(plen >= sizeof(domain));
+              if (plen >= sizeof(domain)) {
+                CHECK(memcmp(pdata, domain, sizeof(domain) - 1) == 0);
+                CHECK((unsigned char)pdata[sizeof(domain) - 1] == 0);
+              }
+            }
+            canon_result_free(pre);
+          }
+          expect_ok_contains(
+              canon_pq_delegation_preimage_hex(envelope, strlen(envelope)),
+              preimage_hex_needles, 1, "pq preimage hex");
+          {
+            canon_result *signed_env = canon_pq_delegation_sign(
+                envelope, strlen(envelope), private_key, strlen(private_key),
+                ml_priv, strlen(ml_priv), backend);
+            size_t slen = 0;
+            const char *sdata = ok_data(signed_env, &slen, "pq sign");
+            if (sdata != NULL) {
+              char signed_copy[8192];
+              CHECK(slen < sizeof(signed_copy));
+              if (slen < sizeof(signed_copy)) {
+                memcpy(signed_copy, sdata, slen);
+                signed_copy[slen] = '\0';
+                expect_ok_str(
+                    canon_pq_delegation_verify(
+                        signed_copy, slen, ed_pub_hex, strlen(ed_pub_hex),
+                        ml_pub_hex, strlen(ml_pub_hex), 150, backend),
+                    "VALID", "pq verify valid");
+                expect_ok_str(
+                    canon_pq_delegation_verify(
+                        signed_copy, slen, ed_pub_hex, strlen(ed_pub_hex),
+                        ml_pub_hex, strlen(ml_pub_hex), 300, backend),
+                    "EXPIRED", "pq verify expired");
+              }
+            }
+            canon_result_free(signed_env);
+          }
+        }
+      }
     }
   }
 

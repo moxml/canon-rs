@@ -9,15 +9,14 @@ use std::ptr;
 use canon::{
     canon_abi_version, canon_canonical_bytes, canon_canonical_digest, canon_canonical_form,
     canon_cbor_canonical_digest, canon_cbor_canonical_form, canon_cbor_diff, canon_cbor_equivalent,
-    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_jsonld_canonical_digest,
-    canon_jsonld_canonical_rdf, canon_jsonld_equivalent, canon_jsonl_canonical_digest,
-    canon_jsonl_canonical_form, canon_jsonl_digests, canon_jsonl_equivalent, canon_last_error,
-    canon_merge, canon_merge_generate, canon_merge_options, canon_merge_patch, canon_patch_apply,
-    canon_patch_generate, canon_rdfc_canonical_digest, canon_rdfc_canonicalize, canon_rdfc_diff,
-    canon_rdfc_equivalent,
-    canon_result_data, canon_result_free, canon_result_len, canon_result_status,
-    canon_ruby_canonical_digest, canon_ruby_canonical_form, canon_string_free, canon_version,
-    canon_yaml_multidoc_canonical_digest, canon_yaml_multidoc_canonical_form,
+    canon_diff, canon_equivalent, canon_jcs_canonicalize, canon_jsonl_canonical_digest,
+    canon_jsonl_canonical_form, canon_jsonl_digests, canon_jsonl_equivalent,
+    canon_jsonld_canonical_digest, canon_jsonld_canonical_rdf, canon_jsonld_equivalent,
+    canon_last_error, canon_merge, canon_merge_generate, canon_merge_options, canon_merge_patch,
+    canon_patch_apply, canon_patch_generate, canon_rdfc_canonical_digest, canon_rdfc_canonicalize,
+    canon_rdfc_diff, canon_rdfc_equivalent, canon_result_data, canon_result_free, canon_result_len,
+    canon_result_status, canon_ruby_canonical_digest, canon_ruby_canonical_form, canon_string_free,
+    canon_version, canon_yaml_multidoc_canonical_digest, canon_yaml_multidoc_canonical_form,
     canon_yaml_multidoc_digests, canon_yaml_multidoc_equivalent, CanonResult, CanonStatus,
     ABI_VERSION,
 };
@@ -295,7 +294,8 @@ fn merge_xml_and_html_shape() {
     let format = cstr("xml");
     let base = "<doc><item xml:id=\"a\" status=\"old\">1</item><item xml:id=\"b\">2</item></doc>";
     let ours = "<doc><item xml:id=\"a\" status=\"new\">1</item><item xml:id=\"b\">2</item></doc>";
-    let theirs = "<doc><item xml:id=\"a\" status=\"old\">1</item><item xml:id=\"b\">20</item></doc>";
+    let theirs =
+        "<doc><item xml:id=\"a\" status=\"old\">1</item><item xml:id=\"b\">20</item></doc>";
     let result = canon_merge(
         format.as_ptr(),
         ptr_of(base),
@@ -1224,4 +1224,892 @@ fn jsonld_refusals_and_argument_checks() {
     );
     assert_eq!(status, CanonStatus::Ok);
     assert_eq!(equal, 1);
+}
+
+// -- wave-2 signing preimages (moxml/canon-rs#64, #65, #66) ----------------
+
+use canon::{
+    canon_agent_card_canonical_payload, canon_agent_card_sign, canon_agent_card_verify,
+    canon_c2pa_claim_cbor, canon_c2pa_claim_digest, canon_c2pa_sig_structure,
+    canon_c2pa_sign_claim, canon_c2pa_verify_claim, canon_cose_protected_header_encode,
+    canon_cose_sig_structure, canon_cose_sign1_create, canon_cose_sign1_verify,
+    canon_cose_sign1_verify_detached, canon_data_integrity_create_proof,
+    canon_data_integrity_hash_data_hex, canon_data_integrity_proof_configuration,
+    canon_data_integrity_transformed_document, canon_data_integrity_verify_proof,
+    canon_jws_decode_protected_header, canon_jws_encode_protected_header, canon_jws_sign,
+    canon_jws_sign_bytes, canon_jws_signing_input, canon_jws_signing_input_bytes, canon_jws_verify,
+    canon_jws_verify_bytes, canon_pq_delegation_canonical_bytes, canon_pq_delegation_composite_kid,
+    canon_pq_delegation_preimage, canon_pq_delegation_preimage_hex, canon_pq_delegation_sign,
+    canon_pq_delegation_verify, canon_scitt_consistency_proof_content,
+    canon_scitt_consistency_receipt, canon_scitt_consistency_receipt_sig_structure,
+    canon_scitt_inclusion_proof_content, canon_scitt_inclusion_receipt,
+    canon_scitt_inclusion_receipt_sig_structure, canon_scitt_signed_statement,
+    canon_scitt_signed_statement_sig_structure, canon_scitt_verify_receipt,
+    canon_scitt_verify_receipt_detached, canon_scitt_verify_signed_statement,
+    canon_scitt_verify_signed_statement_detached, canon_signed_receipt_content_id,
+    canon_signed_receipt_sign, canon_signed_receipt_signature_preimage,
+    canon_signed_receipt_verify,
+};
+use canon_rs::cbor::CborValue;
+use canon_rs::signing::{Backend, SignatureAlgorithm, TestBackend};
+
+fn hex_string(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn encode_header(entries: &[(i64, CborValue)]) -> Vec<u8> {
+    let map = CborValue::map(
+        entries
+            .iter()
+            .map(|(label, value)| (CborValue::int(*label), value.clone()))
+            .collect(),
+    );
+    canon_rs::cbor::encode_deterministic(&map).expect("header encodes")
+}
+
+fn test_public_key(algorithm: SignatureAlgorithm, private: &[u8]) -> Vec<u8> {
+    TestBackend
+        .public_key(algorithm, private)
+        .expect("test public key")
+}
+
+fn json_field(text: &str, field: &str) -> serde_json::Value {
+    let value: serde_json::Value = serde_json::from_str(text).expect("result is JSON");
+    value[field].clone()
+}
+
+#[test]
+fn c_abi_cose_and_c2pa_signing() {
+    let backend = cstr("test");
+    let protected = encode_header(&[(1, CborValue::int(-8))]);
+    let payload = "This is the content.";
+    let expected_preimage =
+        "846a5369676e61747572653145a2012703004054546869732069732074686520636f6e74656e742e";
+
+    // Protected header encoding.
+    let header_bytes = result_bytes(canon_cose_protected_header_encode(
+        protected.as_ptr().cast(),
+        protected.len(),
+    ));
+    assert_eq!(hex_string(&header_bytes), hex_string(&protected));
+
+    // COSE WG EdDSA vector Sig_structure.
+    let wg_protected = encode_header(&[(1, CborValue::int(-8)), (3, CborValue::int(0))]);
+    let preimage = result_bytes(canon_cose_sig_structure(
+        ptr_of(payload),
+        payload.len(),
+        wg_protected.as_ptr().cast(),
+        wg_protected.len(),
+        ptr::null(),
+        0,
+    ));
+    assert_eq!(hex_string(&preimage), expected_preimage);
+
+    // Create/verify round-trip and tamper rejection.
+    let private = b"cose private";
+    let public_key = test_public_key(SignatureAlgorithm::Ed25519, private);
+    let message = result_bytes(canon_cose_sign1_create(
+        ptr_of(payload),
+        payload.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        0,
+        0,
+        1,
+        backend.as_ptr(),
+    ));
+    let text = result_text(canon_cose_sign1_verify(
+        message.as_ptr().cast(),
+        message.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+    assert_eq!(json_field(&text, "reason"), serde_json::Value::Null);
+    let mut tampered = message.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    let text = result_text(canon_cose_sign1_verify(
+        tampered.as_ptr().cast(),
+        tampered.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(false));
+    assert_eq!(
+        json_field(&text, "reason"),
+        serde_json::json!("invalid_signature")
+    );
+
+    // Detached payload.
+    let detached = result_bytes(canon_cose_sign1_create(
+        ptr_of(payload),
+        payload.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        0,
+        1,
+        1,
+        backend.as_ptr(),
+    ));
+    let text = result_text(canon_cose_sign1_verify(
+        detached.as_ptr().cast(),
+        detached.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(
+        json_field(&text, "reason"),
+        serde_json::json!("missing_payload")
+    );
+    let text = result_text(canon_cose_sign1_verify_detached(
+        detached.as_ptr().cast(),
+        detached.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        ptr_of(payload),
+        payload.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+
+    // C2PA claim preimages, digest and round-trip.
+    let claim = [0xa1u8, 0x61, b'a', 0x01];
+    let claim_cbor = result_bytes(canon_c2pa_claim_cbor(claim.as_ptr().cast(), claim.len()));
+    assert_eq!(claim_cbor, claim);
+    let digest = result_text(canon_c2pa_claim_digest(claim.as_ptr().cast(), claim.len()));
+    assert_eq!(
+        digest,
+        "eb989b4a620fd259ae02181bdab4fc3eb6dc6b45eb7322999bb1416bce318926"
+    );
+    let c2pa_preimage = result_bytes(canon_c2pa_sig_structure(
+        claim.as_ptr().cast(),
+        claim.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+    ));
+    assert_eq!(
+        hex_string(&c2pa_preimage),
+        "846a5369676e61747572653143a101274044a1616101"
+    );
+    let signature = result_bytes(canon_c2pa_sign_claim(
+        claim.as_ptr().cast(),
+        claim.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    let text = result_text(canon_c2pa_verify_claim(
+        claim.as_ptr().cast(),
+        claim.len(),
+        signature.as_ptr().cast(),
+        signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+    let altered = [0xa1u8, 0x61, b'b', 0x01];
+    let text = result_text(canon_c2pa_verify_claim(
+        altered.as_ptr().cast(),
+        altered.len(),
+        signature.as_ptr().cast(),
+        signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+    ));
+    assert_eq!(
+        json_field(&text, "reason"),
+        serde_json::json!("invalid_signature")
+    );
+}
+
+#[test]
+fn c_abi_scitt_signing() {
+    let backend = cstr("test");
+    let private = b"scitt private";
+    let public_key = test_public_key(SignatureAlgorithm::Ed25519, private);
+    let issuer = "https://issuer.example";
+    let subject = "https://subject.example";
+    let kid = b"key-1".to_vec();
+    let protected = encode_header(&[(1, CborValue::int(-8)), (4, CborValue::bytes(kid))]);
+
+    // Proof content vectors.
+    let path_hex = [cstr(&"02".repeat(32)), cstr(&"03".repeat(32))];
+    let pointers: Vec<*const std::ffi::c_char> =
+        path_hex.iter().map(|item| item.as_ptr()).collect();
+    let inclusion = result_bytes(canon_scitt_inclusion_proof_content(
+        8,
+        7,
+        pointers.as_ptr(),
+        pointers.len(),
+    ));
+    assert_eq!(
+        hex_string(&inclusion),
+        format!("830807825820{}5820{}", "02".repeat(32), "03".repeat(32))
+    );
+    let consistency = result_bytes(canon_scitt_consistency_proof_content(
+        4,
+        8,
+        pointers.as_ptr(),
+        1,
+    ));
+    assert!(hex_string(&consistency).starts_with("830408815820"));
+
+    // Signed Statement.
+    let payload = b"statement payload";
+    let preimage = result_bytes(canon_scitt_signed_statement_sig_structure(
+        payload.as_ptr().cast(),
+        payload.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        0,
+    ));
+    let statement = result_bytes(canon_scitt_signed_statement(
+        payload.as_ptr().cast(),
+        payload.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr::null(),
+        0,
+        0,
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(
+        hex_string(&preimage),
+        hex_string(
+            &canon_rs::cose::sign1::decode(&statement)
+                .expect("statement decodes")
+                .sig_structure(None)
+                .expect("sig structure")
+        )
+    );
+    let text = result_text(canon_scitt_verify_signed_statement(
+        statement.as_ptr().cast(),
+        statement.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+
+    // Detached Signed Statement.
+    let detached = result_bytes(canon_scitt_signed_statement(
+        payload.as_ptr().cast(),
+        payload.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr::null(),
+        0,
+        1,
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    let text = result_text(canon_scitt_verify_signed_statement_detached(
+        detached.as_ptr().cast(),
+        detached.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        payload.as_ptr().cast(),
+        payload.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+
+    // Inclusion receipt.
+    let root = [7u8; 32];
+    let receipt_preimage = result_bytes(canon_scitt_inclusion_receipt_sig_structure(
+        root.as_ptr().cast(),
+        root.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        8,
+        7,
+        pointers.as_ptr(),
+        pointers.len(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        0,
+    ));
+    let receipt = result_bytes(canon_scitt_inclusion_receipt(
+        root.as_ptr().cast(),
+        root.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        8,
+        7,
+        pointers.as_ptr(),
+        pointers.len(),
+        ptr::null(),
+        0,
+        1,
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(
+        hex_string(&receipt_preimage),
+        hex_string(
+            &canon_rs::cose::sign1::decode(&receipt)
+                .expect("receipt decodes")
+                .sig_structure(Some(&root))
+                .expect("sig structure")
+        )
+    );
+    let text = result_text(canon_scitt_verify_receipt_detached(
+        receipt.as_ptr().cast(),
+        receipt.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        root.as_ptr().cast(),
+        root.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+    let wrong_root = [9u8; 32];
+    let text = result_text(canon_scitt_verify_receipt_detached(
+        receipt.as_ptr().cast(),
+        receipt.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        wrong_root.as_ptr().cast(),
+        wrong_root.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(
+        json_field(&text, "reason"),
+        serde_json::json!("invalid_signature")
+    );
+
+    // Consistency receipt helper.
+    let consistency_preimage = result_bytes(canon_scitt_consistency_receipt_sig_structure(
+        root.as_ptr().cast(),
+        root.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        4,
+        8,
+        pointers.as_ptr(),
+        1,
+        ptr::null(),
+        0,
+        ptr::null(),
+        0,
+    ));
+    assert!(!consistency_preimage.is_empty());
+    let consistency_receipt = result_bytes(canon_scitt_consistency_receipt(
+        root.as_ptr().cast(),
+        root.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        4,
+        8,
+        pointers.as_ptr(),
+        1,
+        ptr::null(),
+        0,
+        1,
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    let text = result_text(canon_scitt_verify_receipt_detached(
+        consistency_receipt.as_ptr().cast(),
+        consistency_receipt.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        root.as_ptr().cast(),
+        root.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+
+    // Attached receipt verifies through the attached entry point.
+    let attached = result_bytes(canon_scitt_inclusion_receipt(
+        root.as_ptr().cast(),
+        root.len(),
+        ptr_of(issuer),
+        issuer.len(),
+        ptr_of(subject),
+        subject.len(),
+        protected.as_ptr().cast(),
+        protected.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        2,
+        1,
+        pointers.as_ptr(),
+        1,
+        ptr::null(),
+        0,
+        0,
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    let text = result_text(canon_scitt_verify_receipt(
+        attached.as_ptr().cast(),
+        attached.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "valid"), serde_json::json!(true));
+}
+
+#[test]
+fn c_abi_data_integrity_signing() {
+    let backend = cstr("test");
+    let contexts = cstr("{}");
+    let cryptosuite_empty = cstr("");
+    let document = r#"{"@context":{"@vocab":"https://example.org/"},"id":"urn:example:doc","description":"hello"}"#;
+    let options = r#"{"type":"DataIntegrityProof","cryptosuite":"mldsa44-jcs-2024","created":"2023-02-24T23:38:38Z","verificationMethod":"did:example:1#key-1","proofPurpose":"assertionMethod"}"#;
+    let private = b"di private";
+    let public_key = test_public_key(SignatureAlgorithm::MlDsa44, private);
+
+    let config = result_text(canon_data_integrity_proof_configuration(
+        ptr_of(document),
+        document.len(),
+        ptr_of(options),
+        options.len(),
+        cryptosuite_empty.as_ptr(),
+        0,
+        contexts.as_ptr(),
+        contexts.as_bytes().len(),
+    ));
+    assert!(config.contains("\"cryptosuite\":\"mldsa44-jcs-2024\""));
+    let cryptosuite = "mldsa44-jcs-2024";
+    let transformed = result_text(canon_data_integrity_transformed_document(
+        ptr_of(document),
+        document.len(),
+        ptr_of(cryptosuite),
+        cryptosuite.len(),
+        contexts.as_ptr(),
+        contexts.as_bytes().len(),
+    ));
+    assert!(transformed.starts_with('{'));
+    let hash_hex = result_text(canon_data_integrity_hash_data_hex(
+        ptr_of(document),
+        document.len(),
+        ptr_of(options),
+        options.len(),
+        cryptosuite_empty.as_ptr(),
+        0,
+        contexts.as_ptr(),
+        contexts.as_bytes().len(),
+    ));
+    assert_eq!(hash_hex.len(), 128, "two SHA-256 digests");
+
+    let proof_text = result_text(canon_data_integrity_create_proof(
+        ptr_of(document),
+        document.len(),
+        ptr_of(options),
+        options.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        cryptosuite_empty.as_ptr(),
+        0,
+        contexts.as_ptr(),
+        contexts.as_bytes().len(),
+        backend.as_ptr(),
+    ));
+    let proof: serde_json::Value = serde_json::from_str(&proof_text).expect("proof json");
+    assert!(proof["proofValue"]
+        .as_str()
+        .expect("proofValue")
+        .starts_with('u'));
+    let mut signed: serde_json::Value = serde_json::from_str(document).expect("document");
+    signed["proof"] = proof;
+    let signed_text = serde_json::to_string(&signed).expect("signed");
+    let result = result_text(canon_data_integrity_verify_proof(
+        ptr_of(&signed_text),
+        signed_text.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        contexts.as_ptr(),
+        contexts.as_bytes().len(),
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&result, "verified"), serde_json::json!(true));
+
+    signed["description"] = serde_json::Value::String("goodbye".into());
+    let tampered = serde_json::to_string(&signed).expect("tampered");
+    let result = result_text(canon_data_integrity_verify_proof(
+        ptr_of(&tampered),
+        tampered.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        contexts.as_ptr(),
+        contexts.as_bytes().len(),
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&result, "verified"), serde_json::json!(false));
+    assert_eq!(
+        json_field(&result, "reason"),
+        serde_json::json!("verification_failed")
+    );
+}
+
+#[test]
+fn c_abi_jws_agent_card_receipt_and_pq_delegation() {
+    let backend = cstr("test");
+    let header = r#"{"alg":"EdDSA","kid":"key-1"}"#;
+    let payload = r#"{"b":1,"a":[true,null]}"#;
+    let private = b"agent private";
+    let public_key = test_public_key(SignatureAlgorithm::Ed25519, private);
+    let alg_empty = cstr("");
+
+    let encoded = result_text(canon_jws_encode_protected_header(
+        ptr_of(header),
+        header.len(),
+    ));
+    let expected_encoded =
+        canon_rs::agent_payload::jws::encode_protected_header(header).expect("encode");
+    assert_eq!(encoded, expected_encoded);
+    let decoded = result_text(canon_jws_decode_protected_header(
+        ptr_of(&encoded),
+        encoded.len(),
+    ));
+    assert_eq!(decoded, r#"{"alg":"EdDSA","kid":"key-1"}"#);
+    let signing_input = result_text(canon_jws_signing_input(
+        ptr_of(header),
+        header.len(),
+        ptr_of(payload),
+        payload.len(),
+    ));
+    assert_eq!(
+        signing_input,
+        canon_rs::agent_payload::jws::compact_signing_input(header, payload).expect("input")
+    );
+    let signing_input_raw = result_text(canon_jws_signing_input_bytes(
+        ptr_of(header),
+        header.len(),
+        b"raw".as_ptr().cast(),
+        3,
+    ));
+    assert!(signing_input_raw.starts_with(&encoded));
+    assert!(signing_input_raw.ends_with(".cmF3"));
+
+    let signed = result_text(canon_jws_sign(
+        ptr_of(header),
+        header.len(),
+        ptr_of(payload),
+        payload.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        backend.as_ptr(),
+        alg_empty.as_ptr(),
+        0,
+    ));
+    let signed_json: serde_json::Value = serde_json::from_str(&signed).expect("signed jws");
+    let protected = signed_json["protected"].as_str().expect("protected");
+    let signature = signed_json["signature"].as_str().expect("signature");
+    let mut verified = -1;
+    let mut status = canon_jws_verify(
+        ptr_of(protected),
+        protected.len(),
+        ptr_of(payload),
+        payload.len(),
+        ptr_of(signature),
+        signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+        &mut verified,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(verified, 1);
+    status = canon_jws_verify(
+        ptr_of(protected),
+        protected.len(),
+        ptr_of(r#"{"a":[false],"b":1}"#),
+        r#"{"a":[false],"b":1}"#.len(),
+        ptr_of(signature),
+        signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+        &mut verified,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(verified, 0);
+    let raw_signed = result_text(canon_jws_sign_bytes(
+        ptr_of(header),
+        header.len(),
+        b"raw".as_ptr().cast(),
+        3,
+        private.as_ptr().cast(),
+        private.len(),
+        backend.as_ptr(),
+        alg_empty.as_ptr(),
+        0,
+    ));
+    let raw_json: serde_json::Value = serde_json::from_str(&raw_signed).expect("raw signed");
+    let raw_protected = raw_json["protected"].as_str().expect("protected");
+    let raw_signature = raw_json["signature"].as_str().expect("signature");
+    let mut verified = -1;
+    status = canon_jws_verify_bytes(
+        ptr_of(raw_protected),
+        raw_protected.len(),
+        b"raw".as_ptr().cast(),
+        3,
+        ptr_of(raw_signature),
+        raw_signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+        &mut verified,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(verified, 1);
+
+    // Agent Card.
+    let card = r#"{"name":"Agent","description":"Planner","version":"1.0"}"#;
+    let card_header = r#"{"alg":"EdDSA","typ":"JOSE","kid":"did:web:issuer.example#key-1"}"#;
+    let canonical = result_text(canon_agent_card_canonical_payload(ptr_of(card), card.len()));
+    assert_eq!(
+        canonical,
+        canon_rs::agent_payload::agent_card::canonical_payload(card).expect("card")
+    );
+    let card_signature = result_text(canon_agent_card_sign(
+        ptr_of(card),
+        card.len(),
+        ptr_of(card_header),
+        card_header.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr::null(),
+        0,
+        backend.as_ptr(),
+        alg_empty.as_ptr(),
+        0,
+    ));
+    let mut verified = -1;
+    status = canon_agent_card_verify(
+        ptr_of(card),
+        card.len(),
+        ptr_of(&card_signature),
+        card_signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+        &mut verified,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(verified, 1);
+    status = canon_agent_card_verify(
+        ptr_of(r#"{"name":"Other","description":"Planner","version":"1.0"}"#),
+        r#"{"name":"Other","description":"Planner","version":"1.0"}"#.len(),
+        ptr_of(&card_signature),
+        card_signature.len(),
+        public_key.as_ptr().cast(),
+        public_key.len(),
+        backend.as_ptr(),
+        &mut verified,
+    );
+    assert_eq!(status, CanonStatus::Ok);
+    assert_eq!(verified, 0);
+
+    // Signed receipt.
+    let body = r#"{"schema":"a2a.signed-receipt/0.1","issuer":"did:web:issuer.example","task_id":"task-1","claims":[],"issued_at":"2026-09-28T00:00:00Z"}"#;
+    let kid = "did:web:issuer.example#key-1";
+    let sealed = result_text(canon_signed_receipt_sign(
+        ptr_of(body),
+        body.len(),
+        private.as_ptr().cast(),
+        private.len(),
+        ptr_of(kid),
+        kid.len(),
+        ptr::null(),
+        0,
+        ptr_of("Ed25519"),
+        "Ed25519".len(),
+        backend.as_ptr(),
+    ));
+    let sealed_json: serde_json::Value = serde_json::from_str(&sealed).expect("sealed");
+    let content_id = result_text(canon_signed_receipt_content_id(
+        ptr_of(&sealed),
+        sealed.len(),
+    ));
+    assert_eq!(
+        content_id,
+        sealed_json["content_id"].as_str().expect("content_id")
+    );
+    let preimage = result_text(canon_signed_receipt_signature_preimage(
+        ptr_of(&sealed),
+        sealed.len(),
+    ));
+    assert!(preimage.starts_with('{'));
+    let did_documents = serde_json::json!({
+        "did:web:issuer.example": {
+            "id": "did:web:issuer.example",
+            "verificationMethod": [{
+                "id": kid,
+                "type": "JsonWebKey2020",
+                "publicKeyHex": hex_string(&public_key),
+            }]
+        }
+    })
+    .to_string();
+    let did_documents = cstr(&did_documents);
+    let empty_list = cstr("[]");
+    let text = result_text(canon_signed_receipt_verify(
+        ptr_of(&sealed),
+        sealed.len(),
+        did_documents.as_ptr(),
+        did_documents.as_bytes().len(),
+        empty_list.as_ptr(),
+        empty_list.as_bytes().len(),
+        backend.as_ptr(),
+    ));
+    assert_eq!(json_field(&text, "code"), serde_json::json!("VALID"));
+    assert_eq!(
+        json_field(&text, "reason"),
+        serde_json::json!("key_resolved")
+    );
+
+    // PQ hybrid delegation round-trip with the test backend.
+    let ed_private = b"pq ed private";
+    let ml_private = b"pq ml private";
+    let ed_public = test_public_key(SignatureAlgorithm::Ed25519, ed_private);
+    let ml_public = test_public_key(SignatureAlgorithm::MlDsa65, ml_private);
+    let ed_hex = cstr(&hex_string(&ed_public));
+    let ml_hex = cstr(&hex_string(&ml_public));
+    let composite = result_text(canon_pq_delegation_composite_kid(
+        ed_hex.as_ptr(),
+        ed_hex.as_bytes().len(),
+        ml_hex.as_ptr(),
+        ml_hex.as_bytes().len(),
+    ));
+    assert!(composite.starts_with("shake256:"));
+    let envelope = format!(
+        r#"{{"pq_profile":"durga-pquip-agentic-v1","suite_id":"HYBRID-ED25519-MLDSA65-SHAKE256","policy_epoch":1,"policy_manifest_sha256":"00","invoker_pq_kid":"{composite}","hop_chain_digests":[],"effective_scope":[],"clean_context_root":"sha256:00","iat":100,"exp":200,"nonce":"n1"}}"#
+    );
+    let canonical = result_text(canon_pq_delegation_canonical_bytes(
+        ptr_of(&envelope),
+        envelope.len(),
+    ));
+    assert!(canonical.starts_with('{'));
+    let preimage = result_bytes(canon_pq_delegation_preimage(
+        ptr_of(&envelope),
+        envelope.len(),
+    ));
+    assert!(preimage.starts_with(b"PQ-AGENTIC-DELEGATION-V1\0"));
+    let preimage_hex = result_text(canon_pq_delegation_preimage_hex(
+        ptr_of(&envelope),
+        envelope.len(),
+    ));
+    assert_eq!(preimage_hex, hex_string(&preimage));
+    let signed_envelope = result_text(canon_pq_delegation_sign(
+        ptr_of(&envelope),
+        envelope.len(),
+        ed_private.as_ptr().cast(),
+        ed_private.len(),
+        ml_private.as_ptr().cast(),
+        ml_private.len(),
+        backend.as_ptr(),
+    ));
+    let result = result_text(canon_pq_delegation_verify(
+        ptr_of(&signed_envelope),
+        signed_envelope.len(),
+        ed_hex.as_ptr(),
+        ed_hex.as_bytes().len(),
+        ml_hex.as_ptr(),
+        ml_hex.as_bytes().len(),
+        150,
+        backend.as_ptr(),
+    ));
+    assert_eq!(result, "VALID");
+    let result = result_text(canon_pq_delegation_verify(
+        ptr_of(&signed_envelope),
+        signed_envelope.len(),
+        ed_hex.as_ptr(),
+        ed_hex.as_bytes().len(),
+        ml_hex.as_ptr(),
+        ml_hex.as_bytes().len(),
+        300,
+        backend.as_ptr(),
+    ));
+    assert_eq!(result, "EXPIRED");
 }

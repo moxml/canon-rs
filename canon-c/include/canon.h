@@ -494,6 +494,509 @@ CANON_API char *canon_last_error(void);
 /* Frees a string returned by canon_last_error. NULL is a no-op. */
 CANON_API void canon_string_free(char *string);
 
+/* -- wave-2 signing preimages: COSE, SCITT, C2PA (moxml/canon-rs#64) ------ */
+
+/* Every signing operation computes canonical preimages or signature
+ * structures and delegates cryptography to a pluggable backend. The C ABI
+ * ships the deterministic `test` backend name (no cryptography; structure,
+ * preimage and tamper tests only). CBOR header arguments are raw CBOR map
+ * bytes; an empty (NULL, 0) header is the empty map. Path arguments are
+ * arrays of NUL-terminated lowercase hex strings (32-byte hashes). Binary
+ * preimage results are raw bytes (read with canon_result_len /
+ * canon_result_data, not as text); verify results are JSON text
+ * `{ "valid": bool, "reason": string|null }`. */
+
+/* RFC 9052 Section 4.4 Sig_structure bytes (deterministic CBOR). */
+CANON_API canon_result *canon_cose_sig_structure(const char *payload,
+                                                 size_t payload_len,
+                                                 const char *protected_header_bytes,
+                                                 size_t protected_header_bytes_len,
+                                                 const char *external_aad,
+                                                 size_t external_aad_len);
+
+/* Deterministic encoding of a COSE protected header CBOR map. */
+CANON_API canon_result *canon_cose_protected_header_encode(const char *header_cbor,
+                                                           size_t header_cbor_len);
+
+/* Builds and signs a COSE_Sign1 message through the pluggable test backend.
+ * Returns the deterministic CBOR message (binary). */
+CANON_API canon_result *canon_cose_sign1_create(const char *payload,
+                                                size_t payload_len,
+                                                const char *protected_header_cbor,
+                                                size_t protected_header_cbor_len,
+                                                const char *private_key,
+                                                size_t private_key_len,
+                                                const char *unprotected_header_cbor,
+                                                size_t unprotected_header_cbor_len,
+                                                const char *external_aad,
+                                                size_t external_aad_len,
+                                                int detached,
+                                                int tagged,
+                                                const char *backend);
+
+/* Verifies a COSE_Sign1 message with an attached payload; returns JSON
+ * {valid, reason}. An empty public_key (NULL, 0 or length 0) is treated as
+ * absent (verification reports missing_key). */
+CANON_API canon_result *canon_cose_sign1_verify(const char *message,
+                                                size_t message_len,
+                                                const char *public_key,
+                                                size_t public_key_len,
+                                                const char *external_aad,
+                                                size_t external_aad_len,
+                                                const char *backend);
+
+/* Verifies a detached COSE_Sign1 message against payload. */
+CANON_API canon_result *canon_cose_sign1_verify_detached(const char *message,
+                                                         size_t message_len,
+                                                         const char *public_key,
+                                                         size_t public_key_len,
+                                                         const char *payload,
+                                                         size_t payload_len,
+                                                         const char *external_aad,
+                                                         size_t external_aad_len,
+                                                         const char *backend);
+
+/* Deterministic CBOR of a C2PA claim map (binary). */
+CANON_API canon_result *canon_c2pa_claim_cbor(const char *claim_cbor,
+                                              size_t claim_cbor_len);
+
+/* Lowercase SHA-256 hex digest of the deterministic C2PA claim CBOR. */
+CANON_API canon_result *canon_c2pa_claim_digest(const char *claim_cbor,
+                                                size_t claim_cbor_len);
+
+/* The C2PA Sig_structure preimage bytes (binary). */
+CANON_API canon_result *canon_c2pa_sig_structure(const char *claim_cbor,
+                                                 size_t claim_cbor_len,
+                                                 const char *protected_header_cbor,
+                                                 size_t protected_header_cbor_len);
+
+/* Signs a C2PA claim as a detached COSE_Sign1_Tagged (binary CBOR). */
+CANON_API canon_result *canon_c2pa_sign_claim(const char *claim_cbor,
+                                              size_t claim_cbor_len,
+                                              const char *protected_header_cbor,
+                                              size_t protected_header_cbor_len,
+                                              const char *private_key,
+                                              size_t private_key_len,
+                                              const char *unprotected_header_cbor,
+                                              size_t unprotected_header_cbor_len,
+                                              const char *backend);
+
+/* Verifies a C2PA claim signature; returns JSON {valid, reason}. */
+CANON_API canon_result *canon_c2pa_verify_claim(const char *claim_cbor,
+                                                size_t claim_cbor_len,
+                                                const char *signature,
+                                                size_t signature_len,
+                                                const char *public_key,
+                                                size_t public_key_len,
+                                                const char *backend);
+
+/* RFC 9162 inclusion proof content CBOR                                */
+/* [tree_size, leaf_index, [hash, ...]] (binary). */
+CANON_API canon_result *canon_scitt_inclusion_proof_content(uint64_t tree_size,
+                                                            uint64_t leaf_index,
+                                                            const char *const *inclusion_path_hex,
+                                                            size_t inclusion_path_hex_count);
+
+/* RFC 9162 consistency proof content CBOR                             */
+/* [tree_size_1, tree_size_2, [hash, ...]] (binary). */
+CANON_API canon_result *canon_scitt_consistency_proof_content(uint64_t tree_size_1,
+                                                              uint64_t tree_size_2,
+                                                              const char *const *consistency_path_hex,
+                                                              size_t consistency_path_hex_count);
+
+/* The deterministic Sig_structure preimage bytes of a SCITT Signed
+ * Statement (binary). */
+CANON_API canon_result *canon_scitt_signed_statement_sig_structure(const char *payload,
+                                                                   size_t payload_len,
+                                                                   const char *issuer,
+                                                                   size_t issuer_len,
+                                                                   const char *subject,
+                                                                   size_t subject_len,
+                                                                   const char *protected_header_cbor,
+                                                                   size_t protected_header_cbor_len,
+                                                                   const char *cwt_claims_cbor,
+                                                                   size_t cwt_claims_cbor_len,
+                                                                   const char *external_aad,
+                                                                   size_t external_aad_len);
+
+/* Builds and signs a SCITT Signed Statement (binary CBOR). */
+CANON_API canon_result *canon_scitt_signed_statement(const char *payload,
+                                                     size_t payload_len,
+                                                     const char *issuer,
+                                                     size_t issuer_len,
+                                                     const char *subject,
+                                                     size_t subject_len,
+                                                     const char *protected_header_cbor,
+                                                     size_t protected_header_cbor_len,
+                                                     const char *private_key,
+                                                     size_t private_key_len,
+                                                     const char *cwt_claims_cbor,
+                                                     size_t cwt_claims_cbor_len,
+                                                     int detached,
+                                                     const char *external_aad,
+                                                     size_t external_aad_len,
+                                                     const char *backend);
+
+/* Verifies a SCITT Signed Statement (attached payload); JSON {valid, reason}. */
+CANON_API canon_result *canon_scitt_verify_signed_statement(const char *message,
+                                                            size_t message_len,
+                                                            const char *public_key,
+                                                            size_t public_key_len,
+                                                            const char *external_aad,
+                                                            size_t external_aad_len,
+                                                            const char *backend);
+
+/* Verifies a detached SCITT Signed Statement against payload. */
+CANON_API canon_result *canon_scitt_verify_signed_statement_detached(const char *message,
+                                                                     size_t message_len,
+                                                                     const char *public_key,
+                                                                     size_t public_key_len,
+                                                                     const char *payload,
+                                                                     size_t payload_len,
+                                                                     const char *external_aad,
+                                                                     size_t external_aad_len,
+                                                                     const char *backend);
+
+/* The deterministic Sig_structure preimage bytes of an RFC 9162 inclusion
+ * receipt (binary). */
+CANON_API canon_result *canon_scitt_inclusion_receipt_sig_structure(const char *root,
+                                                                    size_t root_len,
+                                                                    const char *issuer,
+                                                                    size_t issuer_len,
+                                                                    const char *subject,
+                                                                    size_t subject_len,
+                                                                    const char *protected_header_cbor,
+                                                                    size_t protected_header_cbor_len,
+                                                                    uint64_t tree_size,
+                                                                    uint64_t leaf_index,
+                                                                    const char *const *inclusion_path_hex,
+                                                                    size_t inclusion_path_hex_count,
+                                                                    const char *cwt_claims_cbor,
+                                                                    size_t cwt_claims_cbor_len,
+                                                                    const char *external_aad,
+                                                                    size_t external_aad_len);
+
+/* The deterministic Sig_structure preimage bytes of an RFC 9162 consistency
+ * receipt (binary). */
+CANON_API canon_result *canon_scitt_consistency_receipt_sig_structure(const char *newer_root,
+                                                                      size_t newer_root_len,
+                                                                      const char *issuer,
+                                                                      size_t issuer_len,
+                                                                      const char *subject,
+                                                                      size_t subject_len,
+                                                                      const char *protected_header_cbor,
+                                                                      size_t protected_header_cbor_len,
+                                                                      uint64_t tree_size_1,
+                                                                      uint64_t tree_size_2,
+                                                                      const char *const *consistency_path_hex,
+                                                                      size_t consistency_path_hex_count,
+                                                                      const char *cwt_claims_cbor,
+                                                                      size_t cwt_claims_cbor_len,
+                                                                      const char *external_aad,
+                                                                      size_t external_aad_len);
+
+/* Builds and signs an RFC 9162 inclusion receipt (binary CBOR). */
+CANON_API canon_result *canon_scitt_inclusion_receipt(const char *root,
+                                                      size_t root_len,
+                                                      const char *issuer,
+                                                      size_t issuer_len,
+                                                      const char *subject,
+                                                      size_t subject_len,
+                                                      const char *protected_header_cbor,
+                                                      size_t protected_header_cbor_len,
+                                                      const char *private_key,
+                                                      size_t private_key_len,
+                                                      uint64_t tree_size,
+                                                      uint64_t leaf_index,
+                                                      const char *const *inclusion_path_hex,
+                                                      size_t inclusion_path_hex_count,
+                                                      const char *cwt_claims_cbor,
+                                                      size_t cwt_claims_cbor_len,
+                                                      int detached,
+                                                      const char *external_aad,
+                                                      size_t external_aad_len,
+                                                      const char *backend);
+
+/* Builds and signs an RFC 9162 consistency receipt (binary CBOR). */
+CANON_API canon_result *canon_scitt_consistency_receipt(const char *newer_root,
+                                                        size_t newer_root_len,
+                                                        const char *issuer,
+                                                        size_t issuer_len,
+                                                        const char *subject,
+                                                        size_t subject_len,
+                                                        const char *protected_header_cbor,
+                                                        size_t protected_header_cbor_len,
+                                                        const char *private_key,
+                                                        size_t private_key_len,
+                                                        uint64_t tree_size_1,
+                                                        uint64_t tree_size_2,
+                                                        const char *const *consistency_path_hex,
+                                                        size_t consistency_path_hex_count,
+                                                        const char *cwt_claims_cbor,
+                                                        size_t cwt_claims_cbor_len,
+                                                        int detached,
+                                                        const char *external_aad,
+                                                        size_t external_aad_len,
+                                                        const char *backend);
+
+/* Verifies a SCITT or COSE receipt (attached payload); JSON {valid, reason}. */
+CANON_API canon_result *canon_scitt_verify_receipt(const char *receipt,
+                                                   size_t receipt_len,
+                                                   const char *public_key,
+                                                   size_t public_key_len,
+                                                   const char *external_aad,
+                                                   size_t external_aad_len,
+                                                   const char *backend);
+
+/* Verifies a detached SCITT or COSE receipt against root. */
+CANON_API canon_result *canon_scitt_verify_receipt_detached(const char *receipt,
+                                                            size_t receipt_len,
+                                                            const char *public_key,
+                                                            size_t public_key_len,
+                                                            const char *root,
+                                                            size_t root_len,
+                                                            const char *external_aad,
+                                                            size_t external_aad_len,
+                                                            const char *backend);
+
+/* -- wave-2 signing preimages: Data Integrity (moxml/canon-rs#65) -------- */
+
+/* contexts_json is a JSON object mapping remote context URLs to context
+ * documents (JSON objects or JSON text strings). */
+
+/* Canonical Data Integrity proof configuration (JCS text or canonical
+ * N-Quads). cryptosuite may be NULL/empty to use the proof option. */
+CANON_API canon_result *canon_data_integrity_proof_configuration(const char *document,
+                                                                 size_t document_len,
+                                                                 const char *proof_options,
+                                                                 size_t proof_options_len,
+                                                                 const char *cryptosuite,
+                                                                 size_t cryptosuite_len,
+                                                                 const char *contexts_json,
+                                                                 size_t contexts_json_len);
+
+/* Canonical transformed unsecured document (JCS text or canonical N-Quads). */
+CANON_API canon_result *canon_data_integrity_transformed_document(const char *document,
+                                                                  size_t document_len,
+                                                                  const char *cryptosuite,
+                                                                  size_t cryptosuite_len,
+                                                                  const char *contexts_json,
+                                                                  size_t contexts_json_len);
+
+/* The binary Data Integrity signing preimage                            */
+/* (proofConfigHash || transformedDocumentHash). */
+CANON_API canon_result *canon_data_integrity_hash_data(const char *document,
+                                                       size_t document_len,
+                                                       const char *proof_options,
+                                                       size_t proof_options_len,
+                                                       const char *cryptosuite,
+                                                       size_t cryptosuite_len,
+                                                       const char *contexts_json,
+                                                       size_t contexts_json_len);
+
+/* Lowercase hex of the Data Integrity signing preimage. */
+CANON_API canon_result *canon_data_integrity_hash_data_hex(const char *document,
+                                                           size_t document_len,
+                                                           const char *proof_options,
+                                                           size_t proof_options_len,
+                                                           const char *cryptosuite,
+                                                           size_t cryptosuite_len,
+                                                           const char *contexts_json,
+                                                           size_t contexts_json_len);
+
+/* Creates a Data Integrity proof through the pluggable test backend;
+ * returns the proof JSON object. */
+CANON_API canon_result *canon_data_integrity_create_proof(const char *document,
+                                                          size_t document_len,
+                                                          const char *proof_options,
+                                                          size_t proof_options_len,
+                                                          const char *private_key,
+                                                          size_t private_key_len,
+                                                          const char *cryptosuite,
+                                                          size_t cryptosuite_len,
+                                                          const char *contexts_json,
+                                                          size_t contexts_json_len,
+                                                          const char *backend);
+
+/* Verifies a Data Integrity proof; returns JSON with verified,
+ * cryptosuite, reason, canonical artifacts and the preimage hex values.
+ * An empty public_key resolves the did:key verificationMethod. */
+CANON_API canon_result *canon_data_integrity_verify_proof(const char *document,
+                                                          size_t document_len,
+                                                          const char *public_key,
+                                                          size_t public_key_len,
+                                                          const char *contexts_json,
+                                                          size_t contexts_json_len,
+                                                          const char *backend);
+
+/* -- wave-2 signing preimages: JWS, A2A receipts, PQ delegation (#66) ---- */
+
+/* Encodes a JWS protected header JSON object as base64url(JCS(header)). */
+CANON_API canon_result *canon_jws_encode_protected_header(const char *header_json,
+                                                          size_t header_json_len);
+
+/* Decodes a base64url protected header into canonical JSON text. */
+CANON_API canon_result *canon_jws_decode_protected_header(const char *encoded,
+                                                          size_t encoded_len);
+
+/* RFC 7515 Section 5.1 signing input over a JCS header and JSON payload. */
+CANON_API canon_result *canon_jws_signing_input(const char *header_json,
+                                                size_t header_json_len,
+                                                const char *payload_json,
+                                                size_t payload_json_len);
+
+/* RFC 7515 Section 5.1 signing input over a JCS header and raw octets. */
+CANON_API canon_result *canon_jws_signing_input_bytes(const char *header_json,
+                                                      size_t header_json_len,
+                                                      const char *payload,
+                                                      size_t payload_len);
+
+/* Signs a JWS over a JSON payload through the pluggable test backend;
+ * returns {protected, signature} JSON. */
+CANON_API canon_result *canon_jws_sign(const char *header_json,
+                                       size_t header_json_len,
+                                       const char *payload_json,
+                                       size_t payload_json_len,
+                                       const char *private_key,
+                                       size_t private_key_len,
+                                       const char *backend,
+                                       const char *alg,
+                                       size_t alg_len);
+
+/* Signs a JWS over raw payload octets through the pluggable test backend. */
+CANON_API canon_result *canon_jws_sign_bytes(const char *header_json,
+                                             size_t header_json_len,
+                                             const char *payload,
+                                             size_t payload_len,
+                                             const char *private_key,
+                                             size_t private_key_len,
+                                             const char *backend,
+                                             const char *alg,
+                                             size_t alg_len);
+
+/* Verifies a JWS signature over a JSON payload; writes 1 or 0 to
+ * out_verified and returns CANON_OK on a decision (bad signature -> 0). */
+CANON_API canon_status canon_jws_verify(const char *protected_header,
+                                        size_t protected_header_len,
+                                        const char *payload_json,
+                                        size_t payload_json_len,
+                                        const char *signature,
+                                        size_t signature_len,
+                                        const char *public_key,
+                                        size_t public_key_len,
+                                        const char *backend,
+                                        int *out_verified);
+
+/* Verifies a JWS signature over raw payload octets. */
+CANON_API canon_status canon_jws_verify_bytes(const char *protected_header,
+                                              size_t protected_header_len,
+                                              const char *payload,
+                                              size_t payload_len,
+                                              const char *signature,
+                                              size_t signature_len,
+                                              const char *public_key,
+                                              size_t public_key_len,
+                                              const char *backend,
+                                              int *out_verified);
+
+/* Canonical A2A Agent Card payload (JCS without signatures). */
+CANON_API canon_result *canon_agent_card_canonical_payload(const char *card_json,
+                                                           size_t card_json_len);
+
+/* Creates an A2A AgentCardSignature JSON object through the pluggable test
+ * backend. */
+CANON_API canon_result *canon_agent_card_sign(const char *card_json,
+                                              size_t card_json_len,
+                                              const char *protected_header_json,
+                                              size_t protected_header_json_len,
+                                              const char *private_key,
+                                              size_t private_key_len,
+                                              const char *unprotected_header_json,
+                                              size_t unprotected_header_json_len,
+                                              const char *backend,
+                                              const char *alg,
+                                              size_t alg_len);
+
+/* Verifies an A2A AgentCardSignature JSON object; writes 1 or 0 to
+ * out_verified. */
+CANON_API canon_status canon_agent_card_verify(const char *card_json,
+                                               size_t card_json_len,
+                                               const char *signature_json,
+                                               size_t signature_json_len,
+                                               const char *public_key,
+                                               size_t public_key_len,
+                                               const char *backend,
+                                               int *out_verified);
+
+/* Lowercase hex SHA-256 content_id of an A2A signed receipt. */
+CANON_API canon_result *canon_signed_receipt_content_id(const char *receipt_json,
+                                                        size_t receipt_json_len);
+
+/* The JCS signature preimage of an A2A signed receipt. */
+CANON_API canon_result *canon_signed_receipt_signature_preimage(const char *receipt_json,
+                                                                size_t receipt_json_len);
+
+/* Signs an A2A signed receipt through the pluggable test backend. */
+CANON_API canon_result *canon_signed_receipt_sign(const char *receipt_json,
+                                                  size_t receipt_json_len,
+                                                  const char *private_key,
+                                                  size_t private_key_len,
+                                                  const char *kid,
+                                                  size_t kid_len,
+                                                  const char *signer_public_key,
+                                                  size_t signer_public_key_len,
+                                                  const char *alg,
+                                                  size_t alg_len,
+                                                  const char *backend);
+
+/* Verifies an A2A signed receipt; returns JSON {code, result, reason}. */
+CANON_API canon_result *canon_signed_receipt_verify(const char *receipt_json,
+                                                    size_t receipt_json_len,
+                                                    const char *did_documents_json,
+                                                    size_t did_documents_json_len,
+                                                    const char *trusted_public_keys_json,
+                                                    size_t trusted_public_keys_json_len,
+                                                    const char *backend);
+
+/* The JCS bytes of a PQ hybrid delegation envelope without signatures. */
+CANON_API canon_result *canon_pq_delegation_canonical_bytes(const char *envelope_json,
+                                                            size_t envelope_json_len);
+
+/* The binary PQ hybrid delegation signing preimage. */
+CANON_API canon_result *canon_pq_delegation_preimage(const char *envelope_json,
+                                                     size_t envelope_json_len);
+
+/* The lowercase hex form of the PQ hybrid delegation signing preimage. */
+CANON_API canon_result *canon_pq_delegation_preimage_hex(const char *envelope_json,
+                                                         size_t envelope_json_len);
+
+/* The composite shake256: key identifier from hex-encoded Ed25519 and
+ * ML-DSA-65 public keys. */
+CANON_API canon_result *canon_pq_delegation_composite_kid(const char *ed25519_public_key_hex,
+                                                          size_t ed25519_public_key_hex_len,
+                                                          const char *ml_dsa_65_public_key_hex,
+                                                          size_t ml_dsa_65_public_key_hex_len);
+
+/* Signs a PQ hybrid delegation envelope through the pluggable test backend. */
+CANON_API canon_result *canon_pq_delegation_sign(const char *envelope_json,
+                                                 size_t envelope_json_len,
+                                                 const char *ed25519_private_key,
+                                                 size_t ed25519_private_key_len,
+                                                 const char *ml_dsa_65_private_key,
+                                                 size_t ml_dsa_65_private_key_len,
+                                                 const char *backend);
+
+/* Verifies a PQ hybrid delegation envelope; returns the result string
+ * VALID, MALFORMED, KID_MISMATCH, SIGNATURE_INVALID or EXPIRED. */
+CANON_API canon_result *canon_pq_delegation_verify(const char *envelope_json,
+                                                   size_t envelope_json_len,
+                                                   const char *ed25519_public_key_hex,
+                                                   size_t ed25519_public_key_hex_len,
+                                                   const char *ml_dsa_65_public_key_hex,
+                                                   size_t ml_dsa_65_public_key_hex_len,
+                                                   int64_t verification_time,
+                                                   const char *backend);
+
 #ifdef __cplusplus
 }
 #endif

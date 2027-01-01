@@ -24,6 +24,12 @@
 //! No cryptography beyond digesting is performed: signature creation
 //! and verification stay with the caller.
 
+pub mod agent_card;
+pub mod jws;
+pub mod pq_delegation;
+pub mod sha3;
+pub mod signed_receipt;
+
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
@@ -165,31 +171,25 @@ pub fn jwk_thumbprint(jwk_json: &str) -> Result<String> {
 /// RFC 7515 Section 2 BASE64URL: base64url without padding.
 #[must_use]
 pub fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
-        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-        out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
-        out.push(ALPHABET[(n & 63) as usize] as char);
+    crate::data_integrity::multibase::base64url_encode(bytes)
+}
+
+/// Builds a canonical [`Error::AgentPayloadSigning`].
+pub(crate) fn signing_error(reason: &str, message: impl Into<String>) -> Error {
+    Error::AgentPayloadSigning {
+        reason: reason.to_string(),
+        message: message.into(),
     }
-    match chunks.remainder() {
-        [single] => {
-            let n = u32::from(*single) << 16;
-            out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
-            out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-        }
-        [first, second] => {
-            let n = (u32::from(*first) << 16) | (u32::from(*second) << 8);
-            out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
-            out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-            out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
-        }
-        _ => {}
+}
+
+/// Extracts the message text of a signing error for wrapping.
+pub(crate) fn signing_error_message(error: &Error) -> String {
+    match error {
+        Error::AgentPayloadSigning { message, .. }
+        | Error::DataIntegrity { message, .. }
+        | Error::Cose { message, .. } => message.clone(),
+        other => other.to_string(),
     }
-    out
 }
 
 fn jws_header_preimage(header_json: &str) -> Result<String> {

@@ -123,6 +123,61 @@ pub const MAX_QUADS: usize = 1_000_000;
 /// Maximum recursion depth of the Hash N-Degree Quads algorithm.
 pub const MAX_RECURSION_DEPTH: usize = 512;
 
+/// Hash algorithm used by RDFC-1.0 canonicalization.
+///
+/// RDFC-1.0 Section 4 specifies SHA-256; the W3C post-quantum Data
+/// Integrity cryptosuites (`mldsa65-rdfc-2024`, `mldsa87-rdfc-2024`)
+/// canonicalize with SHA-384 and SHA-512 respectively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RdfcDigest {
+    /// SHA-256, the RDFC-1.0 Recommendation hash (the default).
+    #[default]
+    Sha256,
+    /// SHA-384.
+    Sha384,
+    /// SHA-512.
+    Sha512,
+}
+
+impl RdfcDigest {
+    /// The lowercase digest name (for example `"sha256"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            RdfcDigest::Sha256 => "sha256",
+            RdfcDigest::Sha384 => "sha384",
+            RdfcDigest::Sha512 => "sha512",
+        }
+    }
+
+    /// The raw digest length in bytes.
+    #[must_use]
+    pub const fn size(self) -> usize {
+        match self {
+            RdfcDigest::Sha256 => 32,
+            RdfcDigest::Sha384 => 48,
+            RdfcDigest::Sha512 => 64,
+        }
+    }
+
+    /// The raw digest of `bytes`.
+    #[must_use]
+    pub fn digest(self, bytes: &[u8]) -> Vec<u8> {
+        use sha2::Digest;
+        match self {
+            RdfcDigest::Sha256 => sha2::Sha256::digest(bytes).to_vec(),
+            RdfcDigest::Sha384 => sha2::Sha384::digest(bytes).to_vec(),
+            RdfcDigest::Sha512 => sha2::Sha512::digest(bytes).to_vec(),
+        }
+    }
+
+    /// The lowercase hex digest of `bytes`.
+    #[must_use]
+    pub fn hexdigest(self, bytes: &[u8]) -> String {
+        crate::util::hex_encode(&self.digest(bytes))
+    }
+}
+
 /// Options controlling RDFC-1.0 canonicalization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RdfcOptions {
@@ -133,6 +188,9 @@ pub struct RdfcOptions {
     /// `Some(n)` caps it at `n`; `Some(usize::MAX)` disables the cap in
     /// practice.
     pub max_deep_iterations: Option<usize>,
+    /// Hash algorithm for first-degree, N-degree and related hashes
+    /// (default SHA-256, the RDFC-1.0 Recommendation algorithm).
+    pub digest: RdfcDigest,
 }
 
 /// Result of canonicalizing an N-Quads document: the canonical N-Quads
