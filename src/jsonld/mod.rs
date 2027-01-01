@@ -96,16 +96,14 @@
 //!
 //! The limits are configurable per call on [`JsonLdOptions`].
 //!
-//! # CBOR-LD 1.0 readiness
+//! # CBOR-LD 1.0
 //!
-//! The W3C JSON-LD Working Group's CBOR-LD 1.0 specification is
-//! expected in Q1 2027. canon does not invent encoding rules ahead of
-//! the specification: the [`cbor_ld`] module exposes the tracking
-//! status, `cbor_ld::available()` (currently `false`) and the
-//! refusal-shaped hook `cbor_ld::decode` / `cbor_ld::encode` that a
-//! future standards-based codec plugs into. A CBOR-LD payload decoded
-//! by such a codec is a JSON-LD document and enters this same
-//! pipeline.
+//! CBOR-LD 1.0 is implemented in [`crate::cborld`] (the Rust port of
+//! Ruby `Canon::Cborld`, W3C CBOR-LD 1.0 Working Draft, Editor's Draft
+//! 2026-12-29): [`cbor_ld::encode`] / [`cbor_ld::decode`] delegate to
+//! it with the default options, and `cbor_ld::available()` is `true`.
+//! A decoded CBOR-LD payload is a JSON-LD document and enters this same
+//! pipeline unchanged.
 //!
 //! # Out of scope
 //!
@@ -207,56 +205,15 @@ impl Default for JsonLdOptions {
     }
 }
 
-/// CBOR-LD 1.0 tracking hook.
+/// CBOR-LD 1.0 hooks (moxml/canon-rs#67).
 ///
-/// The W3C JSON-LD Working Group was rechartered in January 2026 to
-/// deliver CBOR-LD 1.0 (expected Q1 2027). Until the specification is
-/// published canon defines no CBOR-LD encoding: [`available`] is
-/// `false` and [`decode`] / [`encode`] refuse with a clear error.
-///
-/// The hook is the seam a future standards-based codec fills:
-/// [`decode`] maps CBOR-LD bytes to a JSON-LD document (JSON text, as
-/// a compressed representation can expand to one) and [`encode`] does
-/// the reverse. A decoded JSON-LD document enters [`canonical_rdf`]
-/// unchanged, so CBOR-LD canonical digests become available without an
-/// API change.
-pub mod cbor_ld {
-    use crate::error::{Error, Result};
-
-    /// Human-readable specification status.
-    pub const SPEC_STATUS: &str =
-        "W3C CBOR-LD 1.0 is expected Q1 2027; canon implements no CBOR-LD \
-         encoding until the specification is published";
-
-    /// False: no CBOR-LD codec is available yet.
-    #[must_use]
-    pub const fn available() -> bool {
-        false
-    }
-
-    fn unavailable() -> Error {
-        Error::JsonLd(SPEC_STATUS.to_string())
-    }
-
-    /// Decodes a CBOR-LD payload to a JSON-LD document (JSON text).
-    ///
-    /// # Errors
-    ///
-    /// Always refuses while CBOR-LD 1.0 is unpublished.
-    pub fn decode(_input: &[u8]) -> Result<String> {
-        Err(unavailable())
-    }
-
-    /// Encodes a JSON-LD document into CBOR-LD bytes.
-    ///
-    /// # Errors
-    ///
-    /// Always refuses while CBOR-LD 1.0 is unpublished. Validation of
-    /// the JSON-LD input runs only once a codec exists.
-    pub fn encode(_jsonld: &str) -> Result<Vec<u8>> {
-        Err(unavailable())
-    }
-}
+/// The CBOR-LD 1.0 codec lives in [`crate::cborld`] (the Rust port of
+/// Ruby `Canon::Cborld`, W3C CBOR-LD 1.0 Working Draft, Editor's Draft
+/// 2026-12-29). [`cbor_ld::decode`] maps CBOR-LD bytes to a JSON-LD
+/// document (compact JSON text) and [`cbor_ld::encode`] does the
+/// reverse, using the published registry snapshot and offline contexts
+/// only. A decoded JSON-LD document enters [`canonical_rdf`] unchanged.
+pub mod cbor_ld;
 
 /// Returns the RDF dataset a JSON-LD document expands to, under the
 /// default options (no remote contexts).

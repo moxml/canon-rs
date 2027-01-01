@@ -9,8 +9,10 @@ Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
 diff), W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
 N-Quads, digest, equivalence and diff for N-Quads datasets, JSON-LD 1.1
 expansion to an RDF dataset with RDFC-1.0 canonicalization (offline static
-context loader, hazard limits, CBOR-LD 1.0 tracking hook, JSON-LD 1.2
-draft compatibility tracking), plus
+context loader, hazard limits, JSON-LD 1.2 draft compatibility
+tracking), CBOR-LD 1.0 encode/decode (W3C CBOR-LD 1.0 Working Draft:
+semantic compression, registry dictionaries, URL/XSD/multibase codecs,
+offline contexts), plus
 multi-document stream canonicalization for YAML multi-document streams
 and JSON Lines, plus the agent-payload canonicalization helpers
 (`canon_rs::agent_payload`: strict RFC 8785 JCS preimages and digests,
@@ -146,7 +148,10 @@ the `canon_rs::rdfc` module — see "RDF Dataset Canonicalization 1.0
 JSON-LD 1.1 documents enter the same RDFC-1.0 lane through the
 `canon_rs::jsonld` module and three crate-root functions —
 `jsonld_canonical_rdf`, `jsonld_canonical_digest`, `jsonld_equivalent` —
-see "JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness" below.
+see "JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness" below. CBOR-LD 1.0
+is a binary format with no `Format` variant: its encode/decode surface is
+the `canon_rs::cborld` module and three crate-root functions —
+`cborld_encode`, `cborld_decode`, `cborld_decode_json`.
 
 `ruby_canonical_form(format, content)` / `ruby_canonical_digest(format, content)`
 expose exact `Canon.format` / `Canon.digest` parity for the three
@@ -244,6 +249,8 @@ a time):
 | `jsonld_canonical_rdf(input: string): string` | JSON-LD 1.1 expansion to RDF, RDFC-1.0 canonical N-Quads (default options; remote contexts refused) |
 | `jsonld_canonical_digest(input: string): string` | SHA-256 hex of the canonical N-Quads |
 | `jsonld_equivalent(first: string, second: string): boolean` | JSON-LD dataset isomorphism (canonical-form equality) |
+| `cborld_encode(document: string, optionsJson: string): Uint8Array` | CBOR-LD 1.0 encode (options JSON: registry entry, offline contexts, type tables; empty = defaults) |
+| `cborld_decode(payload: Uint8Array, optionsJson: string): string` | CBOR-LD 1.0 decode to compact JSON-LD text |
 
 YAML is refused in the bundle (`DigestStream` / `CanonicalStream` with
 `"yaml"` throw the same `yaml is not available in the wasm bundle` JS
@@ -1454,9 +1461,10 @@ let options = JsonLdOptions {
 };
 assert!(jsonld::canonical_rdf_with(directed, &options)?.contains("i18n#_rtl"));
 
-// CBOR-LD 1.0 is not standardized yet (expected Q1 2027): the hook refuses.
-assert!(!cbor_ld::available());
-assert!(cbor_ld::decode(&[0]).is_err());
+// CBOR-LD 1.0 hooks delegate to canon_rs::cborld (published registry).
+assert!(cbor_ld::available());
+let payload = cbor_ld::encode("{\"a\":1}")?;
+assert_eq!(cbor_ld::decode(&payload)?, "{\"a\":1}");
 ```
 
 Surface: `jsonld::expand` / `expand_with` / `expand_with_loader` (the
@@ -1469,7 +1477,8 @@ Surface: `jsonld::expand` / `expand_with` / `expand_with_loader` (the
 `available`, `decode`, `encode`). The wasm face exports
 `jsonld_canonical_rdf`, `jsonld_canonical_digest` and `jsonld_equivalent`;
 the C ABI exports `canon_jsonld_canonical_rdf`,
-`canon_jsonld_canonical_digest` and `canon_jsonld_equivalent`.
+`canon_jsonld_canonical_digest` and `canon_jsonld_equivalent`. The
+CBOR-LD 1.0 surface (`canon_rs::cborld`) is described below.
 
 **Supported surface** — W3C JSON-LD 1.1 Processing Algorithms and API
 Expansion Algorithm (Section 5.1) and Deserialize JSON-LD to RDF
@@ -1503,12 +1512,62 @@ resolver closure can be supplied through the `*_with_loader` functions.
 specification's context-overflow guard, `kind: "jsonld_context_depth"`),
 each configurable per call on `JsonLdOptions`.
 
-**CBOR-LD 1.0 readiness** — the W3C JSON-LD Working Group is expected to
-publish CBOR-LD 1.0 in Q1 2027. canon defines no CBOR-LD encoding ahead
-of the specification: `cbor_ld::SPEC_STATUS` records the tracking
-status, `cbor_ld::available()` is `false`, and `cbor_ld::decode` /
-`cbor_ld::encode` refuse with `Error::JsonLd` until a standards-based
-codec fills the hook. A decoded JSON-LD document enters
+**CBOR-LD 1.0** — `canon_rs::cborld` implements the W3C CBOR-LD 1.0
+Working Draft (Editor's Draft 2026-12-29, `w3c/cbor-ld`
+`df52dbaa5ff8be0c5d76c2caad139fded1be0397`), the Rust port of Ruby
+`Canon::Cborld` (moxml/canon#528):
+
+```rust
+use canon_rs::cborld::{self, CborldOptions, RegistryEntry};
+
+let options = CborldOptions::default()
+    .with_registry_entry_id(1) // published "Compressed CBOR-LD" entry
+    .with_context(
+        "https://example.org/ctx",
+        r#"{"@context":{"name":"http://schema.org/name"}}"#,
+    );
+let doc = r#"{"@context":"https://example.org/ctx","name":"Alice"}"#;
+let payload = cborld::encode(doc, &options)?;
+assert_eq!(&payload[..5], &[0xd9, 0xcb, 0x1d, 0x82, 0x01]); // tag 51997 + [id, doc]
+let json = cborld::decode_json(&payload, &options)?;
+assert!(json.contains("Alice"));
+```
+
+A payload is CBOR tag 51997 (`0xCB1D`) whose content is
+`[registry_entry_id, document]`, encoded in RFC 8949 Section 4.2.1
+deterministic CBOR; the decoder accepts any well-formed CBOR with that
+tag. The default processing model enables semantic compression
+(context-derived term identifiers) and the `url` (http/https,
+`urn:uuid:`, `data:`, base58btc `did:key:`/`did:v1:nym:`), `xsd-date`,
+`xsd-date-time` and `multibase` (`z`/`u`/`M`) codecs; registry
+dictionaries compress context URLs, URLs, typed values and `none`-typed
+values, with codes written as big-endian bytes. The published registry
+snapshot (entries 0, 1, 100, 10001-10003, 31000000, 31000001, 32000000)
+is bundled in `cborld::Registry::default()`; callers may supply their own
+`RegistryEntry` / `Registry` or `CborldOptions::type_tables`
+(`callerProvidedTable`). `cborld_encode` / `cborld_decode` /
+`cborld_decode_json` are the crate-root aliases; the wasm face exports
+`cborld_encode` and `cborld_decode` (the options JSON object carries
+`registry_entry`, `registry_entry_id`, `registry`, `contexts` and
+`type_tables`); the C ABI exports `canon_cborld_encode` and
+`canon_cborld_decode`.
+
+**CBOR-LD offline contexts and limits** — remote contexts (`@context`
+URLs and `@import`) resolve only through `CborldOptions::contexts` (URL ->
+context document JSON text with a top-level `@context`) or an explicit
+resolver closure (`encode_with_loader` / `decode_with_loader`); a miss is
+refused with `Error::CborLd` (`ERR_REMOTE_CONTEXT_REFUSED`). No network
+access happens. Hazards: CBOR `MAX_DEPTH` (128) / `MAX_NODES` (1,000,000),
+conversion depth (`cborld_depth`), and remote-context chaining
+(`MAX_CONTEXT_DEPTH`, 16, `cborld_context_depth`). Errors are
+`Error::CborLd { code, message }` with the specification/`Canon::Cborld`
+codes (`ERR_NON_CBOR_LD_TAG`, `ERR_INVALID_PAYLOAD_STRUCTURE`,
+`ERR_UNKNOWN_REGISTRY_ENTRY`, `ERR_UNSUPPORTED_CODEC`, ...). Vectors:
+`tests/cborld.rs` drives all eight strategy combinations of the
+specification's ticket example byte-for-byte plus the published registry
+YAML snapshot (`tests/fixtures/cborld/`, provenance in `PROVENANCE.md`).
+The `jsonld::cbor_ld` hooks (`available`, `encode`, `decode`) delegate to
+`cborld` with default options; a decoded JSON-LD document enters
 `jsonld::canonical_rdf` unchanged.
 
 **Out of scope** — the JSON-LD 1.0 processing mode (`processingMode:

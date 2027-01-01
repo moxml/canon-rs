@@ -85,6 +85,16 @@ pub enum Error {
     /// resolver supplied it, or its document is not a valid context.
     /// canon never performs network access.
     JsonLdRemoteContext(String),
+    /// A CBOR-LD 1.0 operation was refused. `code` is the machine-readable
+    /// failure code (`ERR_NON_CBOR_LD_TAG`, `ERR_INVALID_PAYLOAD_STRUCTURE`,
+    /// `ERR_UNKNOWN_REGISTRY_ENTRY`, `ERR_UNSUPPORTED_CODEC`, ...); `message`
+    /// is the human-readable diagnostic.
+    CborLd {
+        /// Machine-readable failure code.
+        code: String,
+        /// Human-readable diagnostic message.
+        message: String,
+    },
     /// An I/O error from the reader or writer of a streaming call
     /// ([`crate::digest_io`] / [`crate::canonicalize_io`]).
     Io(String),
@@ -125,13 +135,15 @@ pub enum Error {
     /// `cbor_nodes`, `rdfc_quads`, `rdfc_depth`, `toml_depth`,
     /// `toml_nodes`, `multidoc_documents`, `jsonl_lines`,
     /// `jsonl_record_bytes`, `jsonld_depth`, `jsonld_nodes`,
-    /// `jsonld_quads`, `jsonld_context_depth`).
+    /// `jsonld_quads`, `jsonld_context_depth`, `cborld_depth`,
+    /// `cborld_context_depth`).
     SizeLimitExceeded {
         /// Limit kind (`node_count`, `cbor_depth`, `cbor_nodes`,
         /// `rdfc_quads`, `rdfc_depth`, `toml_depth`, `toml_nodes`,
         /// `multidoc_documents`, `jsonl_lines`, `jsonl_record_bytes`,
         /// `jsonld_depth`, `jsonld_nodes`, `jsonld_quads`,
-        /// `jsonld_context_depth`).
+        /// `jsonld_context_depth`, `cborld_depth`,
+        /// `cborld_context_depth`).
         kind: String,
         /// Actual observed size.
         actual: usize,
@@ -225,6 +237,7 @@ impl fmt::Display for Error {
             Error::JsonLdRemoteContext(message) => {
                 write!(f, "JSON-LD remote context error: {message}")
             }
+            Error::CborLd { message, .. } => write!(f, "CBOR-LD error: {message}"),
             Error::Io(message) => write!(f, "I/O error: {message}"),
             Error::UnsupportedFormat(name) => write!(f, "Unsupported format: {name}"),
             Error::UnsupportedPatchFormat(format) => {
@@ -270,13 +283,15 @@ impl fmt::Display for Error {
 impl Error {
     /// Machine-readable failure category for the signing errors
     /// ([`Error::Cose`], [`Error::DataIntegrity`] and
-    /// [`Error::AgentPayloadSigning`]). Other variants return `None`.
+    /// [`Error::AgentPayloadSigning`]) and for [`Error::CborLd`] (the
+    /// `ERR_*` CBOR-LD failure code). Other variants return `None`.
     #[must_use]
     pub fn reason(&self) -> Option<&str> {
         match self {
             Error::Cose { reason, .. }
             | Error::DataIntegrity { reason, .. }
             | Error::AgentPayloadSigning { reason, .. } => Some(reason.as_str()),
+            Error::CborLd { code, .. } => Some(code.as_str()),
             _ => None,
         }
     }

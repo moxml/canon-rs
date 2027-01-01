@@ -567,21 +567,23 @@ fn refuses_protected_term_redefinition() {
 }
 
 #[test]
-fn reports_cbor_ld_unavailable_without_inventing_encoding_rules() {
-    assert!(!cbor_ld::available());
+fn cbor_ld_hooks_delegate_to_the_cborld_codec() {
+    assert!(cbor_ld::available());
     assert!(cbor_ld::SPEC_STATUS.contains("CBOR-LD 1.0"));
-    assert!(cbor_ld::SPEC_STATUS.contains("Q1 2027"));
-    match cbor_ld::decode(&[0]) {
-        Err(Error::JsonLd(message)) => assert!(message.contains("CBOR-LD 1.0")),
-        other => panic!("expected JsonLd error, got {other:?}"),
-    }
-    match cbor_ld::encode("{}") {
-        Err(Error::JsonLd(message)) => assert_eq!(message, cbor_ld::SPEC_STATUS),
-        other => panic!("expected JsonLd error, got {other:?}"),
-    }
+    assert!(cbor_ld::SPEC_STATUS.contains("Working Draft"));
+    let bytes = cbor_ld::encode("{}").unwrap();
     assert_eq!(
-        cbor_ld::SPEC_STATUS,
-        "W3C CBOR-LD 1.0 is expected Q1 2027; canon implements no CBOR-LD \
-         encoding until the specification is published"
+        bytes,
+        vec![0xd9, 0xcb, 0x1d, 0x82, 0x01, 0xa0],
+        "default entry 1 payload"
     );
+    assert_eq!(cbor_ld::decode(&bytes).unwrap(), "{}");
+    match cbor_ld::decode(&[0]) {
+        Err(Error::CborLd { code, .. }) => assert_eq!(code, "ERR_NON_CBOR_LD_TAG"),
+        other => panic!("expected CborLd tag error, got {other:?}"),
+    }
+    match cbor_ld::encode("123") {
+        Err(Error::CborLd { code, .. }) => assert_eq!(code, "ERR_INVALID_DOCUMENT"),
+        other => panic!("expected CborLd invalid-document error, got {other:?}"),
+    }
 }

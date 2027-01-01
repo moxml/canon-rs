@@ -1,0 +1,266 @@
+{
+  "suite": "CBOR-LD 1.0 specification encoded examples",
+  "description": "The specification's compressed event-ticket examples across every combination of semantic compression, codecs and registry dictionaries in the Results table. expected_suffix_hex is the deterministic CBOR encoding of the diagnostic-notation value; expected_payload_hex adds the CBOR-LD tag 51997 and the synthetic registry entry ID.",
+  "vectors": [
+    {
+      "id": "no-strategies",
+      "name": "No compression strategies",
+      "description": "No semantic compression, no codecs, no registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7000,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": false,
+          "codecs": {}
+        },
+        "typeTables": {}
+      },
+      "expected_suffix_size": 400,
+      "expected_suffix_hex": "aa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74782d68747470733a2f2f6576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e636566686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f76316976616c696446726f6d74323032372d30332d30315430393a30303a30305a6a76616c6964556e74696c74323032372d30332d30335431383a30303a30305a6b7469636b6574436c6173737167656e6572616c2d61646d697373696f6e6d626172636f6465446967657374782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d36553256",
+      "expected_payload_hex": "d9cb1d82191b58aa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74782d68747470733a2f2f6576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e636566686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f76316976616c696446726f6d74323032372d30332d30315430393a30303a30305a6a76616c6964556e74696c74323032372d30332d30335431383a30303a30305a6b7469636b6574436c6173737167656e6572616c2d61646d697373696f6e6d626172636f6465446967657374782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d36553256",
+      "expected_diagnostic_notation": "{\"id\": \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\", \"seat\": \"B14\", \"type\": \"EventTicket\", \"event\": \"https://events.example/2027/annual-conference\", \"holder\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\", \"@context\": \"https://example.org/contexts/ticket/v1\", \"validFrom\": \"2027-03-01T09:00:00Z\", \"validUntil\": \"2027-03-03T18:00:00Z\", \"ticketClass\": \"general-admission\", \"barcodeDigest\": \"zQmZgHNUQJ1Z59J1f3BRigCYhPaV1hPY5cyFR92pP5m6U2V\"}",
+      "spec_diagnostic_notation": "{\n\"@context\": \"https://example.org/contexts/ticket/v1\",\n\"barcodeDigest\": \"zQmZgHNUQJ1Z59J1f3BRigCYhPaV1hPY5cyFR92pP5m6U2V\",\n\"event\": \"https://events.example/2027/annual-conference\",\n\"holder\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\",\n\"id\": \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\",\n\"seat\": \"B14\",\n\"ticketClass\": \"general-admission\",\n\"type\": \"EventTicket\",\n\"validFrom\": \"2027-03-01T09:00:00Z\",\n\"validUntil\": \"2027-03-03T18:00:00Z\"\n}"
+    },
+    {
+      "id": "semantic",
+      "name": "Semantic compression only",
+      "description": "Semantic compression enabled; no codecs; no registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7001,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": true,
+          "codecs": {}
+        },
+        "typeTables": {}
+      },
+      "expected_suffix_size": 337,
+      "expected_suffix_hex": "aa00782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f76311866782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d365532561868782d68747470733a2f2f6576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e6365186a78386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b186c782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d643336393263663335333938186e6342313418707167656e6572616c2d61646d697373696f6e18726b4576656e745469636b6574187474323032372d30332d30315430393a30303a30305a187674323032372d30332d30335431383a30303a30305a",
+      "expected_payload_hex": "d9cb1d82191b59aa00782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f76311866782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d365532561868782d68747470733a2f2f6576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e6365186a78386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b186c782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d643336393263663335333938186e6342313418707167656e6572616c2d61646d697373696f6e18726b4576656e745469636b6574187474323032372d30332d30315430393a30303a30305a187674323032372d30332d30335431383a30303a30305a",
+      "expected_diagnostic_notation": "{0: \"https://example.org/contexts/ticket/v1\", 102: \"zQmZgHNUQJ1Z59J1f3BRigCYhPaV1hPY5cyFR92pP5m6U2V\", 104: \"https://events.example/2027/annual-conference\", 106: \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\", 108: \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\", 110: \"B14\", 112: \"general-admission\", 114: \"EventTicket\", 116: \"2027-03-01T09:00:00Z\", 118: \"2027-03-03T18:00:00Z\"}",
+      "spec_diagnostic_notation": "{\n0: \"https://example.org/contexts/ticket/v1\",\n102: \"zQmZgHNUQJ1Z59J1f3BRigCYhPaV1hPY5cyFR92pP5m6U2V\",\n104: \"https://events.example/2027/annual-conference\",\n106: \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\",\n108: \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\",\n110: \"B14\",\n112: \"general-admission\",\n114: \"EventTicket\",\n116: \"2027-03-01T09:00:00Z\",\n118: \"2027-03-03T18:00:00Z\"\n}"
+    },
+    {
+      "id": "codecs-only",
+      "name": "Codecs only",
+      "description": "Codec processing model without semantic compression; no registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7002,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": false,
+          "codecs": {
+            "url": "url",
+            "http://www.w3.org/2001/XMLSchema#date": "xsd-date",
+            "http://www.w3.org/2001/XMLSchema#dateTime": "xsd-date-time",
+            "https://w3id.org/security#multibase": "multibase"
+          }
+        },
+        "typeTables": {}
+      },
+      "expected_suffix_size": 356,
+      "expected_suffix_hex": "aa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74782d68747470733a2f2f6576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e636566686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f76316976616c696446726f6d1a6b8533906a76616c6964556e74696c1a6b8855206b7469636b6574436c6173737167656e6572616c2d61646d697373696f6e6d626172636f646544696765737458237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a",
+      "expected_payload_hex": "d9cb1d82191b5aaa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74782d68747470733a2f2f6576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e636566686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f76316976616c696446726f6d1a6b8533906a76616c6964556e74696c1a6b8855206b7469636b6574436c6173737167656e6572616c2d61646d697373696f6e6d626172636f646544696765737458237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a",
+      "expected_diagnostic_notation": "{\"id\": \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\", \"seat\": \"B14\", \"type\": \"EventTicket\", \"event\": \"https://events.example/2027/annual-conference\", \"holder\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\", \"@context\": \"https://example.org/contexts/ticket/v1\", \"validFrom\": 1803891600, \"validUntil\": 1804096800, \"ticketClass\": \"general-admission\", \"barcodeDigest\": h'7a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a'}"
+    },
+    {
+      "id": "dictionaries-only",
+      "name": "Registry dictionaries only",
+      "description": "No semantic compression, no codecs; ticket registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7003,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": false,
+          "codecs": {}
+        },
+        "typeTables": {
+          "context": {
+            "https://example.org/contexts/ticket/v1": 1
+          },
+          "url": {
+            "https://events.example/2027/annual-conference": 1
+          },
+          "https://example.org/vocab#TicketClass": {
+            "general-admission": 1,
+            "vip": 2
+          }
+        }
+      },
+      "expected_suffix_size": 299,
+      "expected_suffix_hex": "aa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74410166686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874016976616c696446726f6d74323032372d30332d30315430393a30303a30305a6a76616c6964556e74696c74323032372d30332d30335431383a30303a30305a6b7469636b6574436c617373016d626172636f6465446967657374782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d36553256",
+      "expected_payload_hex": "d9cb1d82191b5baa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74410166686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874016976616c696446726f6d74323032372d30332d30315430393a30303a30305a6a76616c6964556e74696c74323032372d30332d30335431383a30303a30305a6b7469636b6574436c617373016d626172636f6465446967657374782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d36553256",
+      "expected_diagnostic_notation": "{\"id\": \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\", \"seat\": \"B14\", \"type\": \"EventTicket\", \"event\": h'01', \"holder\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\", \"@context\": 1, \"validFrom\": \"2027-03-01T09:00:00Z\", \"validUntil\": \"2027-03-03T18:00:00Z\", \"ticketClass\": 1, \"barcodeDigest\": \"zQmZgHNUQJ1Z59J1f3BRigCYhPaV1hPY5cyFR92pP5m6U2V\"}"
+    },
+    {
+      "id": "semantic-codecs",
+      "name": "Semantic compression and codecs",
+      "description": "Semantic compression enabled with the default codecs; no registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7004,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": true,
+          "codecs": {
+            "url": "url",
+            "http://www.w3.org/2001/XMLSchema#date": "xsd-date",
+            "http://www.w3.org/2001/XMLSchema#dateTime": "xsd-date-time",
+            "https://w3id.org/security#multibase": "multibase"
+          }
+        },
+        "typeTables": {}
+      },
+      "expected_suffix_size": 231,
+      "expected_suffix_hex": "aa00782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f7631186658237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a1868820278256576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e6365186a821904015822ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6186c820350188e8450269e11ebb545d3692cf35398186e6342313418707167656e6572616c2d61646d697373696f6e1872186418741a6b85339018761a6b885520",
+      "expected_payload_hex": "d9cb1d82191b5caa00782668747470733a2f2f6578616d706c652e6f72672f636f6e74657874732f7469636b65742f7631186658237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a1868820278256576656e74732e6578616d706c652f323032372f616e6e75616c2d636f6e666572656e6365186a821904015822ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6186c820350188e8450269e11ebb545d3692cf35398186e6342313418707167656e6572616c2d61646d697373696f6e1872186418741a6b85339018761a6b885520",
+      "expected_diagnostic_notation": "{0: \"https://example.org/contexts/ticket/v1\", 102: h'7a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a', 104: [2, \"events.example/2027/annual-conference\"], 106: [1025, h'ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6'], 108: [3, h'188e8450269e11ebb545d3692cf35398'], 110: \"B14\", 112: \"general-admission\", 114: 100, 116: 1803891600, 118: 1804096800}",
+      "spec_diagnostic_notation": "{\n0: \"https://example.org/contexts/ticket/v1\",\n102: h'7a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a',\n104: [2, \"events.example/2027/annual-conference\"],\n106: [1025, h'ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6'],\n108: [3, h'188e8450269e11ebb545d3692cf35398'],\n110: \"B14\",\n112: \"general-admission\",\n114: 100,\n116: 1803891600,\n118: 1804096800\n}"
+    },
+    {
+      "id": "semantic-dictionaries",
+      "name": "Semantic compression and registry dictionaries",
+      "description": "Semantic compression enabled, no codecs; ticket registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7005,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": true,
+          "codecs": {}
+        },
+        "typeTables": {
+          "context": {
+            "https://example.org/contexts/ticket/v1": 1
+          },
+          "url": {
+            "https://events.example/2027/annual-conference": 1
+          },
+          "https://example.org/vocab#TicketClass": {
+            "general-admission": 1,
+            "vip": 2
+          }
+        }
+      },
+      "expected_suffix_size": 236,
+      "expected_suffix_hex": "aa00011866782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d3655325618684101186a78386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b186c782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d643336393263663335333938186e6342313418700118726b4576656e745469636b6574187474323032372d30332d30315430393a30303a30305a187674323032372d30332d30335431383a30303a30305a",
+      "expected_payload_hex": "d9cb1d82191b5daa00011866782f7a516d5a67484e55514a315a35394a3166334252696743596850615631685059356379465239327050356d3655325618684101186a78386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b186c782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d643336393263663335333938186e6342313418700118726b4576656e745469636b6574187474323032372d30332d30315430393a30303a30305a187674323032372d30332d30335431383a30303a30305a",
+      "expected_diagnostic_notation": "{0: 1, 102: \"zQmZgHNUQJ1Z59J1f3BRigCYhPaV1hPY5cyFR92pP5m6U2V\", 104: h'01', 106: \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\", 108: \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\", 110: \"B14\", 112: 1, 114: \"EventTicket\", 116: \"2027-03-01T09:00:00Z\", 118: \"2027-03-03T18:00:00Z\"}"
+    },
+    {
+      "id": "codecs-dictionaries",
+      "name": "Codecs and registry dictionaries",
+      "description": "Codecs without semantic compression; ticket registry dictionaries",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7006,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": false,
+          "codecs": {
+            "url": "url",
+            "http://www.w3.org/2001/XMLSchema#date": "xsd-date",
+            "http://www.w3.org/2001/XMLSchema#dateTime": "xsd-date-time",
+            "https://w3id.org/security#multibase": "multibase"
+          }
+        },
+        "typeTables": {
+          "context": {
+            "https://example.org/contexts/ticket/v1": 1
+          },
+          "url": {
+            "https://events.example/2027/annual-conference": 1
+          },
+          "https://example.org/vocab#TicketClass": {
+            "general-admission": 1,
+            "vip": 2
+          }
+        }
+      },
+      "expected_suffix_size": 255,
+      "expected_suffix_hex": "aa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74410166686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874016976616c696446726f6d1a6b8533906a76616c6964556e74696c1a6b8855206b7469636b6574436c617373016d626172636f646544696765737458237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a",
+      "expected_payload_hex": "d9cb1d82191b5eaa626964782d75726e3a757569643a31383865383435302d323639652d313165622d623534352d64333639326366333533393864736561746342313464747970656b4576656e745469636b6574656576656e74410166686f6c64657278386469643a6b65793a7a364d6b68615867425a44766f74446b4c353235376661697a74694769433251744b4c4770626e6e4547746132646f4b6840636f6e74657874016976616c696446726f6d1a6b8533906a76616c6964556e74696c1a6b8855206b7469636b6574436c617373016d626172636f646544696765737458237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a",
+      "expected_diagnostic_notation": "{\"id\": \"urn:uuid:188e8450-269e-11eb-b545-d3692cf35398\", \"seat\": \"B14\", \"type\": \"EventTicket\", \"event\": h'01', \"holder\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\", \"@context\": 1, \"validFrom\": 1803891600, \"validUntil\": 1804096800, \"ticketClass\": 1, \"barcodeDigest\": h'7a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a'}"
+    },
+    {
+      "id": "all-strategies",
+      "name": "Semantic compression, codecs, and registry dictionaries",
+      "description": "All three compression strategies enabled",
+      "source": "W3C CBOR-LD 1.0 Editor's Draft, Choosing Compression Strategies / Results / Encoded Examples (https://w3c.github.io/cbor-ld/#encoded-examples)",
+      "input": "documents/ticket.json",
+      "contexts": {
+        "https://example.org/contexts/ticket/v1": "contexts/ticket-v1.jsonld"
+      },
+      "registry_entry": {
+        "id": 7007,
+        "domain": "CBOR-LD 1.0 specification ticket vector (synthetic, unregistered)",
+        "provisional": true,
+        "processingModel": {
+          "semanticCompression": true,
+          "codecs": {
+            "url": "url",
+            "http://www.w3.org/2001/XMLSchema#date": "xsd-date",
+            "http://www.w3.org/2001/XMLSchema#dateTime": "xsd-date-time",
+            "https://w3id.org/security#multibase": "multibase"
+          }
+        },
+        "typeTables": {
+          "context": {
+            "https://example.org/contexts/ticket/v1": 1
+          },
+          "url": {
+            "https://events.example/2027/annual-conference": 1
+          },
+          "https://example.org/vocab#TicketClass": {
+            "general-admission": 1,
+            "vip": 2
+          }
+        }
+      },
+      "expected_suffix_size": 136,
+      "expected_suffix_hex": "aa0001186658237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a18684101186a821904015822ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6186c820350188e8450269e11ebb545d3692cf35398186e634231341870011872186418741a6b85339018761a6b885520",
+      "expected_payload_hex": "d9cb1d82191b5faa0001186658237a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a18684101186a821904015822ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6186c820350188e8450269e11ebb545d3692cf35398186e634231341870011872186418741a6b85339018761a6b885520",
+      "expected_diagnostic_notation": "{0: 1, 102: h'7a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a', 104: h'01', 106: [1025, h'ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6'], 108: [3, h'188e8450269e11ebb545d3692cf35398'], 110: \"B14\", 112: 1, 114: 100, 116: 1803891600, 118: 1804096800}",
+      "spec_diagnostic_notation": "{\n0: 1,\n102: h'7a1220a8780b7af7226216552a7da2c7b3acdc808d10637d19e009ecdb6d1fc624532a',\n104: h'01',\n106: [1025, h'ed012e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6'],\n108: [3, h'188e8450269e11ebb545d3692cf35398'],\n110: \"B14\",\n112: 1,\n114: 100,\n116: 1803891600,\n118: 1804096800\n}"
+    }
+  ]
+}

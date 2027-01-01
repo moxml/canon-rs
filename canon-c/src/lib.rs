@@ -46,7 +46,8 @@ use std::sync::OnceLock;
 use canon_rs::{
     canonical_bytes, canonical_digest, canonical_form, cbor_canonical_digest as rs_cbor_digest,
     cbor_canonical_form as rs_cbor_canonical_form, cbor_diff as rs_cbor_diff,
-    cbor_equivalent as rs_cbor_equivalent, diff_with_profile, equivalent_with_profile,
+    cbor_equivalent as rs_cbor_equivalent, cborld_decode_json as rs_cborld_decode_json,
+    cborld_encode as rs_cborld_encode, diff_with_profile, equivalent_with_profile,
     jcs_canonicalize, jsonl_canonical_digest_with as rs_jsonl_digest,
     jsonl_canonical_form_with as rs_jsonl_form, jsonl_digests as rs_jsonl_digests,
     jsonl_equivalent_with as rs_jsonl_equivalent, jsonld_canonical_digest as rs_jsonld_digest,
@@ -57,9 +58,9 @@ use canon_rs::{
     yaml_multidoc_canonical_digest as rs_yaml_multidoc_digest,
     yaml_multidoc_canonical_form as rs_yaml_multidoc_form,
     yaml_multidoc_digests as rs_yaml_multidoc_digests,
-    yaml_multidoc_equivalent as rs_yaml_multidoc_equivalent, CborDiffResult, ComparisonResult,
-    DiffValue, Error, Format, JsonNumber, JsonValue, JsonlOptions, MergeOptions, MergeResult,
-    Profile, RdfcDiffResult,
+    yaml_multidoc_equivalent as rs_yaml_multidoc_equivalent, CborDiffResult, CborldOptions,
+    ComparisonResult, DiffValue, Error, Format, JsonNumber, JsonValue, JsonlOptions, MergeOptions,
+    MergeResult, Profile, RdfcDiffResult,
 };
 use serde_json::{json, Map, Value};
 
@@ -184,11 +185,20 @@ fn status_for_error(error: &Error) -> CanonStatus {
         | Error::Rdfc(_)
         | Error::JsonLd(_)
         | Error::JsonLdRemoteContext(_) => CanonStatus::Parse,
+        Error::CborLd { code, .. } => match code.as_str() {
+            "ERR_UNSUPPORTED_CODEC" => CanonStatus::Unsupported,
+            "ERR_INVALID_REGISTRY_ENTRY"
+            | "ERR_REGISTRY_ENTRY_MISMATCH"
+            | "ERR_MISSING_TYPE_TABLE"
+            | "ERR_INVALID_OPTIONS" => CanonStatus::InvalidArgument,
+            _ => CanonStatus::Parse,
+        },
         // A CBOR, N-Quads, TOML, multi-document stream or JSON-LD
         // document past a hazard limit is a malformed-input refusal
         // like any other parse failure.
         Error::SizeLimitExceeded { kind, .. }
             if kind.starts_with("cbor_")
+                || kind.starts_with("cborld_")
                 || kind.starts_with("rdfc_")
                 || kind.starts_with("toml_")
                 || kind.starts_with("multidoc_")
@@ -867,6 +877,65 @@ pub extern "C" fn canon_jsonld_equivalent(
         let equivalent = rs_jsonld_equivalent(first, second).map_err(abi_error)?;
         unsafe { *out_equivalent = c_int::from(equivalent) };
         Ok(())
+    })
+}
+
+// -- CBOR-LD 1.0 (moxml/canon-rs#67) ---------------------------------------
+
+/// Reads an optional CBOR-LD options JSON object (`NULL` or empty = the
+/// default options).
+///
+/// # Safety
+///
+/// When `len > 0`, `pointer` must be non-NULL and point to `len`
+/// readable bytes that stay valid for the duration of the call.
+unsafe fn parse_cborld_options(
+    pointer: *const c_char,
+    len: usize,
+) -> Result<CborldOptions, AbiError> {
+    let text = parse_text(pointer, len, "options_json")?;
+    if text.trim().is_empty() {
+        return Ok(CborldOptions::default());
+    }
+    CborldOptions::from_json(text).map_err(abi_error)
+}
+
+/// Encodes a JSON-LD document (UTF-8 text) as a CBOR-LD 1.0 payload
+/// (binary CBOR output). `options_json` is a UTF-8 JSON options object
+/// (`registry_entry`, `registry_entry_id`, `registry`, `contexts`,
+/// `type_tables`); NULL or empty selects the published default entry 1
+/// with no remote contexts. Remote contexts are only resolved through
+/// `contexts` in the options object (no network access).
+#[no_mangle]
+pub extern "C" fn canon_cborld_encode(
+    document: *const c_char,
+    document_len: usize,
+    options_json: *const c_char,
+    options_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let document = unsafe { parse_text(document, document_len, "document") }?;
+        let options = unsafe { parse_cborld_options(options_json, options_json_len) }?;
+        rs_cborld_encode(document, &options).map_err(abi_error)
+    })
+}
+
+/// Decodes a CBOR-LD 1.0 payload (binary CBOR) to its JSON-LD document
+/// as compact UTF-8 JSON text under `options_json` (as
+/// canon_cborld_encode; NULL or empty selects the default options).
+#[no_mangle]
+pub extern "C" fn canon_cborld_decode(
+    payload: *const c_char,
+    payload_len: usize,
+    options_json: *const c_char,
+    options_json_len: usize,
+) -> *mut CanonResult {
+    ffi_result(|| {
+        let payload = unsafe { parse_bytes(payload, payload_len, "payload") }?;
+        let options = unsafe { parse_cborld_options(options_json, options_json_len) }?;
+        rs_cborld_decode_json(payload, &options)
+            .map(String::into_bytes)
+            .map_err(abi_error)
     })
 }
 

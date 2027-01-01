@@ -572,6 +572,28 @@ int main(void) {
         "json merge generate");
   }
 
+  /* -- CBOR-LD 1.0 encode/decode ---------------------------------------- */
+  {
+    const char *doc = "{\"@context\":{\"foo\":\"ex:foo\"},\"foo\":\"bar\"}";
+    canon_result *encoded = canon_cborld_encode(doc, strlen(doc), NULL, 0);
+    size_t len = 0;
+    const char *data = ok_data(encoded, &len, "cborld encode");
+    if (data != NULL) {
+      CHECK(len > 5);
+      CHECK((unsigned char)data[0] == 0xd9 &&
+            (unsigned char)data[1] == 0xcb &&
+            (unsigned char)data[2] == 0x1d &&
+            (unsigned char)data[3] == 0x82 &&
+            (unsigned char)data[4] == 0x01);
+      expect_ok_str(canon_cborld_decode(data, len, NULL, 0),
+                    "{\"@context\":{\"foo\":\"ex:foo\"},\"foo\":\"bar\"}",
+                    "cborld decode");
+    }
+    canon_result_free(encoded);
+    result = canon_cborld_decode("\x00", 1, NULL, 0);
+    expect_error(result, CANON_ERROR_PARSE, "cborld non-tag payload");
+  }
+
   /* -- error paths and last-error lifecycle ----------------------------- */
   {
     /* Malformed XML: parse error, message in result and last error. */
