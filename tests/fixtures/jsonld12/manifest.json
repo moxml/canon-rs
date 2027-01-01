@@ -1,0 +1,100 @@
+{
+  "description": "Curated subset of open W3C JSON-LD 1.2 draft toRdf delta tests (December 2026 PR branches; tracked in moxml/canon-rs#68)",
+  "baseIri": "https://w3c.github.io/json-ld-api/tests/",
+  "upstream_repository": "https://github.com/w3c/json-ld-api",
+  "retrieved": "2027-01-02",
+  "tests": [
+    {
+      "id": "#t0135",
+      "name": "Term definition with @container: null",
+      "input": "toRdf/0135-in.jsonld",
+      "expect": "toRdf/0135-out.nq",
+      "source": "w3c/json-ld-api PR #770 (branch anatoly/750-container-null)",
+      "repository": "https://github.com/w3c/json-ld-api",
+      "commit": "0341d41c62d20a5b1b1d70bf8f6d267c40dcd0e1",
+      "draft_delta": "container_null",
+      "note": "1.1-to-1.2 delta (changelog 2026-12-29, issue #750): a null @container entry is equivalent to no @container entry. Implemented in canon-rs."
+    },
+    {
+      "id": "#t0200",
+      "name": "Expand @graph @container with plain literals",
+      "input": "toRdf/0200-in.jsonld",
+      "expect": "toRdf/0200-out.nq",
+      "source": "w3c/json-ld-api PR #585 (branch add-graph-container-array-tests)",
+      "repository": "https://github.com/w3c/json-ld-api",
+      "commit": "cb225ffe15ec02a15aad8f18544097f929d94bc5",
+      "draft_delta": "graph_container_array",
+      "ledger_family": "graph_container_array",
+      "note": "Ledgered divergence: canon aggregates the plain-literal array into a blank-node graph object (a blank node reference quad) where the draft expects the values dropped (empty N-Quads)."
+    },
+    {
+      "id": "#t0201",
+      "name": "Expand @type:@id @graph @container with IRIs",
+      "input": "toRdf/0201-in.jsonld",
+      "expect": "toRdf/0201-out.nq",
+      "source": "w3c/json-ld-api PR #585 (branch add-graph-container-array-tests)",
+      "repository": "https://github.com/w3c/json-ld-api",
+      "commit": "cb225ffe15ec02a15aad8f18544097f929d94bc5",
+      "draft_delta": "graph_container_array",
+      "ledger_family": "graph_container_array",
+      "note": "Ledgered divergence: canon aggregates the IRI array into a blank-node graph object (a blank node reference quad) where the draft expects the values dropped (empty N-Quads)."
+    },
+    {
+      "id": "#t0202",
+      "name": "Expand @graph @container with nullified @context with plain literals",
+      "input": "toRdf/0202-in.jsonld",
+      "expect": "toRdf/0202-out.nq",
+      "source": "w3c/json-ld-api PR #585 (branch add-graph-container-array-tests)",
+      "repository": "https://github.com/w3c/json-ld-api",
+      "commit": "cb225ffe15ec02a15aad8f18544097f929d94bc5",
+      "draft_delta": "graph_container_array",
+      "ledger_family": "graph_container_array",
+      "note": "Ledgered divergence: canon aggregates the plain-literal array into a blank-node graph object (a blank node reference quad) where the draft expects the values dropped (empty N-Quads)."
+    },
+    {
+      "id": "#t0203",
+      "name": "Expand @type:@id @graph @container with nullified @context with IRIs",
+      "input": "toRdf/0203-in.jsonld",
+      "expect": "toRdf/0203-out.nq",
+      "source": "w3c/json-ld-api PR #585 (branch add-graph-container-array-tests)",
+      "repository": "https://github.com/w3c/json-ld-api",
+      "commit": "cb225ffe15ec02a15aad8f18544097f929d94bc5",
+      "draft_delta": "graph_container_array",
+      "ledger_family": "graph_container_array",
+      "note": "Ledgered divergence: canon aggregates the IRI array into a blank-node graph object (a blank node reference quad) where the draft expects the values dropped (empty N-Quads)."
+    },
+    {
+      "id": "#tc039",
+      "name": "Type-scoped context defined in an embedded context",
+      "input": "toRdf/c039-in.jsonld",
+      "expect": "toRdf/c039-out.nq",
+      "option": { "specVersion": "json-ld-1.1" },
+      "source": "skydudie/json-ld-api PR #720 (branch test/embedded-and-isolated-type-scoped-contexts)",
+      "repository": "https://github.com/skydudie/json-ld-api",
+      "commit": "224179166cb57e51d13265d3746235b733563291",
+      "note": "JSON-LD 1.1 erratum test: types resolve against the active context after the embedded context (type-scoped context), not the initial document context."
+    },
+    {
+      "id": "#tc040",
+      "name": "Outer type-scoped context does not survive a property-scoped context null reset",
+      "input": "toRdf/c040-in.jsonld",
+      "expect": "toRdf/c040-out.nq",
+      "option": { "specVersion": "json-ld-1.1" },
+      "source": "skydudie/json-ld-api PR #720 (branch test/embedded-and-isolated-type-scoped-contexts)",
+      "repository": "https://github.com/skydudie/json-ld-api",
+      "commit": "224179166cb57e51d13265d3746235b733563291",
+      "note": "JSON-LD 1.1 erratum test: after a property-scoped @context null reset, the outer type-scoped context must not activate."
+    },
+    {
+      "id": "#tpr44",
+      "name": "Allows protected redefinition of equivalent terms across IRI spellings",
+      "input": "toRdf/pr44-in.jsonld",
+      "expect": "toRdf/pr44-out.nq",
+      "option": { "specVersion": "json-ld-1.1" },
+      "source": "skydudie/json-ld-api PR #721 (branch test/protected-term-redefinition-spellings)",
+      "repository": "https://github.com/skydudie/json-ld-api",
+      "commit": "fd1f263adf8283bdf055e886abac87022ecaafd1",
+      "note": "JSON-LD 1.1 erratum test: protected term definitions are compared after IRI expansion."
+    }
+  ]
+}

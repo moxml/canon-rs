@@ -9,7 +9,8 @@ Section 4.2.1 deterministic CBOR (canonical bytes, digest, equivalence and
 diff), W3C RDF Dataset Canonicalization 1.0 (RDFC-1.0) canonical
 N-Quads, digest, equivalence and diff for N-Quads datasets, JSON-LD 1.1
 expansion to an RDF dataset with RDFC-1.0 canonicalization (offline static
-context loader, hazard limits, CBOR-LD 1.0 tracking hook), plus
+context loader, hazard limits, CBOR-LD 1.0 tracking hook, JSON-LD 1.2
+draft compatibility tracking), plus
 multi-document stream canonicalization for YAML multi-document streams
 and JSON Lines, plus the agent-payload canonicalization helpers
 (`canon_rs::agent_payload`: strict RFC 8785 JCS preimages and digests,
@@ -1525,6 +1526,35 @@ and the loader, limit and refusal contracts. The optional
 dir>`) passes all 433 in-scope W3C `toRdf` evaluation tests (340
 positive, 93 negative; 35 excluded as syntax-only, JSON-LD 1.0
 processing mode or generalized RDF).
+
+**JSON-LD 1.2 draft tracking** — the W3C JSON-LD 1.2 drafts (targeted
+Q4 2027, backward compatible with 1.1) are tracked against the open
+`w3c/json-ld-api` draft test PRs (moxml/canon-rs#68). The vendored
+delta subset in `tests/fixtures/jsonld12/` (8 `toRdf` rows, provenance
+and ledger in `PROVENANCE.md`) is driven by `tests/jsonld12.rs`:
+
+* 4 rows pass: `#t0135` (the 1.2 clarification that `"@container":
+  null` is equivalent to no container mapping, implemented in context
+  processing), plus the 1.1 erratum rows `#tc039`, `#tc040` (PR #720)
+  and `#tpr44` (PR #721), which pass as shipped.
+* 4 rows are ledgered: `#t0200`-`#t0203` (`graph_container_array`,
+  open draft PR #585). canon aggregates a plain-literal/IRI array in a
+  `@graph` container into blank-node graph objects (two blank-node
+  reference quads, `<ex:outer> <ex:p> _:c14n0 .` and `_:c14n1`) where
+  the draft expects the values dropped (empty N-Quads). The test pins
+  that exact divergence and fails on a stale ledger entry, matching
+  the canon Ruby and conformance-corpus ledger.
+* Context processing also accepts `"@version": 1.2` (JSON-LD 1.2 draft
+  API Context Processing step 5.3), producing results identical to the
+  equivalent 1.1 context; `"@version": 1.0` remains refused, so the
+  1.1 negative row `#tep03` stays green. The 1.1 suite is unchanged
+  (78 pinned rows, 433 in the full optional suite).
+
+The optional `tests/jsonld12_w3c.rs` full-suite runner
+(`CANON_JSONLD12_W3C_TESTS=<tests dir>`) applies the same ledger to a
+W3C JSON-LD test-suite checkout with the draft rows merged: W3C `main`
+`fd4f7eb41f679fb73a54923143c473c3a1d06093` plus the eight draft rows
+reports 437 pass, 4 ledgered, 35 skipped, 0 failures.
 
 ## Matched YAML subset
 
