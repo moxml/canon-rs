@@ -10,3 +10,9 @@ pkg/
 /engine-leptris/
 /engine-yeptris/
 /engine-teptris/
+
+# The generated parity matrix is fetched from moxml/conformance at the
+# pinned ref by scripts/fetch-parity-matrix.sh (moxml/conformance#3); the
+# hand-maintained copy is gone and must not be committed again.
+/tests/fixtures/parity_matrix.json
+/tests/fixtures/.pin-parity_matrix.json
