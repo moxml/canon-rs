@@ -349,6 +349,9 @@ fn map_error(error: &Error) -> Failure {
         Error::JsonLd(_) | Error::JsonLdRemoteContext(_) => {
             Failure::new("jsonld_error", None, message)
         }
+        Error::Cose { reason, .. }
+        | Error::DataIntegrity { reason, .. }
+        | Error::AgentPayloadSigning { reason, .. } => Failure::new(reason, None, message),
         Error::Io(_) => Failure::implementation(message),
         Error::UnsupportedFormat(_)
         | Error::UnsupportedPatchFormat(_)
