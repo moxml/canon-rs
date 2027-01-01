@@ -92,10 +92,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $version = "${{ steps.version.outputs.version }}"
           $url = "https://github.com/moxml/canon-rs/releases/download/v$version/canon-c-$version-${{ matrix.target }}.zip"
-          curl.exe -fsSL --retry 3 --max-time 300 -o canon-c-archive.zip $url
-          if ($LASTEXITCODE -eq 0) {
+          $downloaded = $false
+          try {
+            curl.exe -fsSL --retry 3 --max-time 300 -o canon-c-archive.zip $url
+            $downloaded = ($LASTEXITCODE -eq 0)
+          } catch {
+            $downloaded = $false
+          }
+          if ($downloaded) {
             New-Item -ItemType Directory -Force -Path canon-c-lib | Out-Null
             Expand-Archive -Path canon-c-archive.zip -DestinationPath canon-c-lib -Force
             "release_archive=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
