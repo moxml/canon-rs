@@ -26,3 +26,12 @@ pkg/
 # workflow (moxml/conformance#2); never committed.
 /vendor/
 /conformance-report.json
+
+# Corpus-derived consumer fixture views (moxml/conformance#2); rendered by
+# scripts/fetch-conformance-views.sh from the pinned corpus. The tracked
+# provenance documents (jcs PROVENANCE.txt, agent_payload PROVENANCE.md)
+# stay.
+/tests/fixtures/jcs_vectors/vectors.json
+/tests/fixtures/agent_payload/vectors.json
+/tests/fixtures/rdfc10/
+/tests/fixtures/jsonld/
