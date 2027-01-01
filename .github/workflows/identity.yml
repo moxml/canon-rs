@@ -1,7 +1,9 @@
 # The cross-runtime canonical identity gate (moxml/canon-rs#6): one
 # canon, four runtimes. The shared corpus
-# (tests/fixtures/conformance.json) is re-derived with the RELEASED
-# Ruby canon gem, and every runtime (the Rust crate, the Python
+# (tests/fixtures/conformance.json, derived from the pinned
+# moxml/conformance corpus by scripts/fetch-conformance-views.sh) is
+# re-derived with the RELEASED Ruby canon gem, and every runtime (the
+# Rust crate, the Python
 # bindings, the TypeScript wasm bundle) asserts the same canonical
 # bytes and digests against that corpus.
 #
@@ -62,6 +64,9 @@ jobs:
       - name: Install the released Ruby canon gem
         run: gem install canon --no-document
 
+      - name: Derive the conformance ledger views from the pinned corpus
+        run: bash scripts/fetch-conformance-views.sh
+
       - name: The released gem reproduces every corpus section
         run: ruby scripts/cross_runtime_identity.rb
 
@@ -79,6 +84,9 @@ jobs:
           ref: ${{ inputs.canon_rs_ref }}
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Derive the conformance ledger views from the pinned corpus
+        run: bash scripts/fetch-conformance-views.sh
 
       - name: Rust conformance suite (corpus bytes, digests, diffs)
         run: cargo test --features vendored --test conformance
@@ -130,6 +138,9 @@ jobs:
         run: maturin build --release --locked --out dist
 
       - run: pip install dist/*.whl
+
+      - name: Derive the Python corpus views from the pinned corpus
+        run: bash scripts/fetch-conformance.sh
 
       - name: Python identity suite
         run: pytest tests/test_identity.py
