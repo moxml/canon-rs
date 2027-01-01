@@ -32,12 +32,14 @@ fn manifest() -> Value {
     serde_json::from_str(&text).expect("parity_matrix.json must be valid JSON")
 }
 
-/// `pub fn NAME` declarations at module scope (column 0).
+/// `pub fn NAME` declarations at module scope (column 0). Generic
+/// parameters are stripped, so `pub fn expand_with_loader<F>(...)` yields
+/// `expand_with_loader`.
 fn pub_fns(source: &str) -> Vec<String> {
     source
         .lines()
         .filter_map(|line| line.strip_prefix("pub fn "))
-        .filter_map(|rest| rest.split('(').next())
+        .filter_map(|rest| rest.split(['(', '<']).next())
         .map(|name| name.trim().to_string())
         .collect()
 }
