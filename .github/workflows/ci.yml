@@ -38,12 +38,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: No vendored ledger copies are tracked
+      - name: No vendored fixture copies are tracked
         run: |
-          if git ls-files --error-unmatch tests/fixtures/conformance.json tests/fixtures/html_conformance.json >/dev/null 2>&1; then
-            echo "ledger views must be derived from the pinned corpus, not committed" >&2
-            exit 1
-          fi
+          for path in tests/fixtures/conformance.json tests/fixtures/html_conformance.json tests/fixtures/jcs_vectors/vectors.json tests/fixtures/agent_payload/vectors.json tests/fixtures/rdfc10 tests/fixtures/jsonld; do
+            if [ -n "$(git ls-files -- "$path")" ]; then
+              echo "$path must be derived from the pinned corpus, not committed" >&2
+              exit 1
+            fi
+          done
       - name: Fetch the generated parity matrix from moxml/conformance
         run: bash scripts/fetch-parity-matrix.sh
       - name: Derive the conformance ledger views from the pinned corpus

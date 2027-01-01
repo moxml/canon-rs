@@ -1651,9 +1651,16 @@ under wasmtime (same corpus goldens as the C smoke test), and attaches
 ## Development
 
 Three build lanes, all exercised by
-[CI](https://github.com/moxml/canon-rs/blob/main/.github/workflows/ci.yml):
+[CI](https://github.com/moxml/canon-rs/blob/main/.github/workflows/ci.yml).
+Fetch the corpus-derived fixture views and the generated parity matrix
+first (`scripts/fetch-conformance-views.sh` and
+`scripts/fetch-parity-matrix.sh`; the views are gitignored and rendered
+from the pinned moxml/conformance corpus):
 
 ```bash
+bash scripts/fetch-parity-matrix.sh
+bash scripts/fetch-conformance-views.sh
+
 # 1. Engines linked dynamically — build libleptris, libyeptris and
 #    libteptris first and point LEPTRIS_LIB_PATH / YEPTRIS_LIB_PATH /
 #    TEPTRIS_LIB_PATH at the shared libraries (on macOS also export
@@ -1685,9 +1692,13 @@ publishes the crate to crates.io through Trusted Publishing (the
 `Cargo.toml` version must match the tag); a dispatch with `dry_run`
 exercises the exchange and the package without uploading.
 
-Tests are self-contained (no Ruby runtime required): fixtures under
-`tests/fixtures/` include copies of Ruby Canon's `spec/fixtures/{c14n,json,yaml}`
-files and a `conformance.json` corpus generated from the Ruby gem covering XML
+Tests are self-contained (no Ruby runtime required): `tests/fixtures/`
+holds the implementation fixtures (`json/`, `yaml/`, the `*_PROVENANCE`
+documents) plus the corpus-derived views fetched at the pinned
+moxml/conformance ref by `scripts/fetch-conformance-views.sh`
+(`conformance.json`, `html_conformance.json`, `c14n/`,
+`jcs_vectors/vectors.json`, `agent_payload/vectors.json`, `rdfc10/`,
+`jsonld/`; all gitignored). The `conformance.json` ledger covers XML
 C14N vectors, JSON JCS vectors and refusals, YAML canonical forms, digest
 stability pins, equivalence outcomes across profiles, structured diff
 outcomes, structured diff outcomes, the Ruby-derived `semantic_diff`
