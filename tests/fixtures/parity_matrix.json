@@ -1041,7 +1041,7 @@
     "typescript": {
       "check": "test/parity.test.mjs",
       "name": "TypeScript canon-ts",
-      "package": "canon-ts",
+      "package": "@moxml/canon",
       "repo": "moxml/canon-ts",
       "version": "0.1.0"
     }
