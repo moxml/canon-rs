@@ -20,6 +20,13 @@ pkg/
 /tests/fixtures/html_conformance.json
 /tests/fixtures/.pin-legacy-views.json
 /tests/fixtures/c14n/
+
+# The pinned moxml/conformance corpus and report artifact fetched/produced
+# by scripts/fetch-conformance-corpus.sh and the conformance-report
+# workflow (moxml/conformance#2); never committed.
+/vendor/
+/conformance-report.json
+
 # Corpus-derived consumer fixture views (moxml/conformance#2); rendered by
 # scripts/fetch-conformance-views.sh from the pinned corpus. The tracked
 # provenance documents (jcs PROVENANCE.txt, agent_payload PROVENANCE.md)
