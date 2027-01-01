@@ -38,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the generated parity matrix from moxml/conformance
+        run: bash scripts/fetch-parity-matrix.sh
       - uses: ./.github/actions/build-engines
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -61,6 +63,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the generated parity matrix from moxml/conformance
+        shell: bash
+        run: bash scripts/fetch-parity-matrix.sh
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
         run: cargo test --features vendored
