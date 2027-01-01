@@ -167,14 +167,24 @@ static void expect_error(canon_result *result, canon_status expected,
 }
 
 
+/* Hex digit value, or -1 for a non-hex character. */
+static int hex_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
 /* Decode a lowercase hex string into bytes; returns the byte count. */
 static size_t unhex(const char *hex, unsigned char *out) {
   size_t n = strlen(hex);
   size_t i;
   for (i = 0; i + 1 < n; i += 2) {
-    unsigned int byte = 0;
-    sscanf(hex + i, "%2x", &byte);
-    out[i / 2] = (unsigned char)byte;
+    int high = hex_digit(hex[i]);
+    int low = hex_digit(hex[i + 1]);
+    out[i / 2] = (high < 0 || low < 0)
+                     ? 0
+                     : (unsigned char)((high << 4) | low);
   }
   return n / 2;
 }
