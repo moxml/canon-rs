@@ -1048,19 +1048,19 @@ fn parse_yaml_input(_input: &str) -> Result<(), Failure> {
     ))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn parse_toml_input(input: &str) -> Result<(), Failure> {
     canon_rs::parse_toml(input)
         .map(|_| ())
         .map_err(|error| map_error(&error))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
 fn parse_toml_input(_input: &str) -> Result<(), Failure> {
     Err(Failure::new(
         "implementation_error",
         None,
-        "TOML is not available in the wasm bundle",
+        "TOML is not available in this wasm build",
     ))
 }
 

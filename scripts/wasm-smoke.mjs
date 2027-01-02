@@ -167,24 +167,18 @@ for (const [name, c] of Object.entries(corpus.json_formatter)) {
   check(`json_formatter/${name} digest`, ruby_canonical_digest("json", c.input), c.digest);
 }
 
-function refusesToml(label, fn) {
-  total++;
-  try {
-    fn();
-  } catch (error) {
-    const message = String(error);
-    if (!message.includes("toml is not available in the wasm bundle")) {
-      fail++;
-      console.log(`${label}: wrong refusal: ${message}`);
-    }
-    return;
+// TOML rides teptris's freestanding `wasm` feature (teptris 0.4.14):
+// the bundle ships the full TOML canonical/digest surface, so the
+// corpus rows are asserted like the JSON/XML rows — only malformed
+// inputs refuse.
+for (const [name, c] of Object.entries(corpus.toml_canonical ?? {})) {
+  const label = `toml_canonical/${name}`;
+  if (c.error) {
+    checkThrows(label, () => canonical_form("toml", c.input, false));
+    continue;
   }
-  fail++;
-  console.log(`${label}: expected the no-TOML-in-wasm refusal, none raised`);
-}
-
-for (const name of Object.keys(corpus.toml_canonical ?? {})) {
-  refusesToml(`toml_canonical/${name}`, () => canonical_form("toml", "a = 1\n", false));
+  check(label, canonical_form("toml", c.input, false), c.canonical);
+  if (c.digest) check(`${label} digest`, canonical_digest("toml", c.input), c.digest);
 }
 
 function refusesYaml(label, fn) {

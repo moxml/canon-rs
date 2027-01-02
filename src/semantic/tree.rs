@@ -190,9 +190,9 @@ pub(crate) fn build_tree(format: Format, content: &str) -> Result<Tree> {
         Format::Html | Format::Html4 | Format::Html5 => build_html_tree(content),
         Format::Json => build_json_tree(content),
         Format::Yaml => build_yaml_tree(content),
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
         Format::Toml => build_toml_tree(content),
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
         Format::Toml => Err(crate::toml_unavailable_in_wasm()),
         Format::String => Err(Error::UnsupportedFormat(
             "string has no semantic tree (no element structure)".to_string(),
@@ -789,7 +789,7 @@ fn build_json_node(
 // TOML adapter
 // ---------------------------------------------------------------------------
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn build_toml_tree(content: &str) -> Result<Tree> {
     let value = crate::toml::parse(content)?;
     let mut builder = Builder::default();
@@ -797,7 +797,7 @@ fn build_toml_tree(content: &str) -> Result<Tree> {
     Ok(finish_tree(builder, root))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn toml_value_type(value: &crate::toml::TomlValue) -> &'static str {
     use crate::toml::{TomlDatetimeKind, TomlValue};
     match value {
@@ -815,7 +815,7 @@ fn toml_value_type(value: &crate::toml::TomlValue) -> &'static str {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn toml_scalar_to_s(value: &crate::toml::TomlValue) -> String {
     use crate::toml::TomlValue;
     match value {
@@ -828,7 +828,7 @@ fn toml_scalar_to_s(value: &crate::toml::TomlValue) -> String {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn build_toml_node(
     builder: &mut Builder,
     value: &crate::toml::TomlValue,

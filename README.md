@@ -254,7 +254,9 @@ a time):
 
 YAML is refused in the bundle (`DigestStream` / `CanonicalStream` with
 `"yaml"` throw the same `yaml is not available in the wasm bundle` JS
-error as every YAML surface); `"string"` is refused like `canonical_form`.
+error as every YAML surface); TOML streams through the bundle like the
+in-memory lane (the document is buffered until finish); `"string"` is
+refused like `canonical_form`.
 `finish` consumes the stream: calling `update` or `finish` afterwards
 throws a JS error.
 
@@ -1398,8 +1400,10 @@ streaming digest, `patch`, `merge`, semantic tree diff) and the
 `toml::MAX_DEPTH` (512, the engine's parse limit) is refused with
 `SizeLimitExceeded` (`toml_depth`), and documents past
 `toml::MAX_NODES` (1,000,000) values with `toml_nodes`. The wasm bundle
-ships without the TOML engine: `Format::Toml` refuses with
-`Error::UnsupportedFormat` there (like YAML). The TOML lane has no
+carries the TOML engine through teptris 0.4.14's freestanding `wasm`
+feature (compiled into the module beside leptris/wasm). The wasm32-wasip1
+build (`canon-wasi`, no `wasm` feature) links no TOML engine and refuses
+`Format::Toml` with `Error::UnsupportedFormat`. The TOML lane has no
 incremental streaming parser: `digest_io` / `canonicalize_io` buffer the
 document and canonicalize at finish (as HTML).
 ### JSON-LD 1.1 expansion and CBOR-LD 1.0 readiness
@@ -1667,15 +1671,15 @@ model:
   ([moxml/canon](https://github.com/moxml/canon)) is the contract; the
   Python wheels ([moxml/canon-py](https://github.com/moxml/canon-py))
   bind this crate through the `vendored` feature.
-* The wasm bundle carries no YAML and no TOML: the yeptris engine only
-  builds for the browser through Emscripten's libc, which collides with
-  leptris's freestanding wasm libc shim at link time, and the teptris
-  engine has no freestanding wasm build, so every YAML and TOML surface
-  in the bundle refuses explicitly (`yaml is not available in the wasm
-  bundle` / `toml is not available in the wasm bundle`) instead of
-  degrading. The wasm32-wasip1 build (`canon-wasi`) inherits the same
-  target gate and refuses YAML and TOML the same way. Native and Python
-  builds carry both.
+* The wasm bundle carries no YAML: the yeptris engine only builds for
+  the browser through Emscripten's libc, which collides with leptris's
+  freestanding wasm libc shim at link time, so every YAML surface in
+  the bundle refuses explicitly (`yaml is not available in the wasm
+  bundle`) instead of degrading. TOML is carried in the bundle through
+  teptris 0.4.14's freestanding `wasm` feature (target-gated to
+  wasm32-unknown-unknown). The wasm32-wasip1 build (`canon-wasi`)
+  carries neither and refuses YAML and TOML the same way. Native and
+  Python builds carry both.
 * TOML has no incremental streaming parser: `digest_io` / `canonicalize_io`
   for `Format::Toml` buffer the document and canonicalize at finish (as
   HTML does).

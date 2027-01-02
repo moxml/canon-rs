@@ -185,7 +185,7 @@ impl PatchValue {
     }
 
     /// Converts a parsed TOML value into the patch model.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
     #[must_use]
     pub fn from_toml(value: &crate::toml::TomlValue) -> PatchValue {
         use crate::toml::TomlValue;
@@ -300,14 +300,14 @@ impl PatchValue {
     /// # Errors
     ///
     /// Returns [`crate::Error::PatchUnrepresentable`] for a null value
-    /// or a non-string table key, and the no-TOML-in-wasm refusal on
-    /// wasm32.
+    /// or a non-string table key, and the no-TOML-in-this-wasm-build
+    /// refusal on wasm32 without the `wasm` feature.
     pub(crate) fn canonical_key_toml(&self) -> Result<String> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
         {
             crate::toml::patch_value_text(self)
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
         {
             Err(crate::toml_unavailable_in_wasm())
         }
@@ -321,13 +321,14 @@ impl PatchValue {
     /// Returns [`crate::Error::PatchUnrepresentable`] when the value
     /// cannot be a TOML document (a non-table root, a non-string table
     /// key, a null value or an out-of-range integer), and the
-    /// no-TOML-in-wasm refusal on wasm32.
+    /// no-TOML-in-this-wasm-build refusal on wasm32 without the `wasm`
+    /// feature.
     pub(crate) fn render_toml(&self) -> Result<String> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
         {
             crate::toml::render_patch_value(self)
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
         {
             Err(crate::toml_unavailable_in_wasm())
         }

@@ -447,7 +447,16 @@ pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchVal
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
+    match fmt {
+        TreeFormat::Json => Ok(PatchValue::from_json(&crate::json::parse(document)?)),
+        TreeFormat::Yaml => Err(crate::yaml_unavailable_in_wasm()),
+        TreeFormat::Toml => Ok(PatchValue::from_toml(&crate::toml::parse(document)?)),
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
 pub(crate) fn parse_document(document: &str, fmt: TreeFormat) -> Result<PatchValue> {
     match fmt {
         TreeFormat::Json => Ok(PatchValue::from_json(&crate::json::parse(document)?)),

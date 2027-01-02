@@ -118,7 +118,7 @@ pub mod rdfc;
 pub mod semantic;
 pub mod signing;
 pub mod stream;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 pub mod toml;
 mod util;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "wasm")))]
@@ -164,7 +164,7 @@ pub use semantic::{
     ValueChange,
 };
 pub use stream::{canonicalize_io, canonicalize_io_with, digest_io, CanonicalStream, DigestStream};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 pub use toml::{TomlDatetime, TomlDatetimeKind, TomlValue};
 #[cfg(not(target_arch = "wasm32"))]
 pub use yaml::YamlValue;
@@ -183,28 +183,28 @@ pub(crate) fn yaml_unavailable_in_wasm() -> Error {
     )
 }
 
-/// The wasm bundle ships without the TOML engine (teptris is an FFI
-/// crate with the same non-wasm story as yeptris): every TOML surface
-/// refuses explicitly instead of degrading.
-#[cfg(target_arch = "wasm32")]
+/// The wasm builds without the `wasm` feature (wasm32-wasip1, the
+/// canon-wasi command) link no TOML engine: every TOML surface refuses
+/// explicitly instead of degrading.
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
 pub(crate) fn toml_unavailable_in_wasm() -> Error {
     Error::UnsupportedFormat(
-        "toml is not available in the wasm bundle (the teptris engine has no freestanding wasm build)"
+        "toml is not available in the wasm bundle (the wasm32-wasip1 build has no teptris engine)"
             .to_string(),
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn toml_canonical_form_inner(content: &str) -> Result<String> {
     toml::canonical_form(content)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
 fn toml_canonical_form_inner(_content: &str) -> Result<String> {
     Err(toml_unavailable_in_wasm())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn toml_diff_inner(
     first: &str,
     second: &str,
@@ -225,7 +225,7 @@ fn toml_diff_inner(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
 fn toml_diff_inner(
     _first: &str,
     _second: &str,
@@ -421,7 +421,7 @@ pub fn parse_yaml(content: &str) -> Result<YamlValue> {
 /// Returns [`Error::TomlParse`] for malformed input and
 /// [`Error::SizeLimitExceeded`] past the `toml_depth` / `toml_nodes`
 /// hazard limits.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 pub fn parse_toml(content: &str) -> Result<TomlValue> {
     toml::parse(content)
 }
