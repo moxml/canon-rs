@@ -218,7 +218,7 @@ impl DiffValue {
     }
 
     /// Convert a TOML value tree into its diff form.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
     #[must_use]
     pub fn from_toml(value: &crate::toml::TomlValue) -> DiffValue {
         use crate::toml::TomlValue;

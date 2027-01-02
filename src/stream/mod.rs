@@ -186,12 +186,12 @@ fn create_yaml_engine() -> Result<Box<dyn StreamEngine>> {
 /// TOML (and its variants): no streaming lane. The teptris engine
 /// parses a whole document, so the input is buffered and the in-memory
 /// canonical form is produced at finish.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 struct TomlStream {
     buffer: Vec<u8>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 impl StreamEngine for TomlStream {
     fn update(&mut self, chunk: &[u8], _sink: &mut dyn Sink) -> Result<()> {
         self.buffer.extend_from_slice(chunk);
@@ -207,12 +207,12 @@ impl StreamEngine for TomlStream {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
 fn create_toml_engine() -> Result<Box<dyn StreamEngine>> {
     Ok(Box::new(TomlStream { buffer: Vec::new() }))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
 fn create_toml_engine() -> Result<Box<dyn StreamEngine>> {
     Err(crate::toml_unavailable_in_wasm())
 }

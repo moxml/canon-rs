@@ -825,7 +825,7 @@ pub fn semantic_diff_with_options(
     if format == Format::Yaml {
         return Err(crate::yaml_unavailable_in_wasm());
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
     if format == Format::Toml {
         return Err(crate::toml_unavailable_in_wasm());
     }
