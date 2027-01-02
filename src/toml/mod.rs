@@ -248,6 +248,14 @@ fn convert(value: &teptris::Value, nodes: &mut usize) -> Result<TomlValue> {
         teptris::Value::String(text) => TomlValue::String(text.clone()),
         teptris::Value::Integer(number) => TomlValue::Integer(*number),
         teptris::Value::Float(number) => TomlValue::Float(*number),
+        // RawNumber is the writer-side verbatim lexeme (teptris-rs#127);
+        // teptris::loads never produces it, so a parsed value tree cannot
+        // carry one — refuse it defensively if an engine ever surfaces it.
+        teptris::Value::RawNumber(lexeme) => {
+            return Err(Error::TomlParse(format!(
+                "raw TOML number {lexeme:?} is not a parsed value"
+            )));
+        }
         teptris::Value::Boolean(flag) => TomlValue::Boolean(*flag),
         teptris::Value::Datetime(datetime) => TomlValue::Datetime(convert_datetime(datetime)),
         teptris::Value::Array(items) => TomlValue::Array(
