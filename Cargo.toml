@@ -1,6 +1,6 @@
 [package]
 name = "canon-rs"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2021"
 rust-version = "1.85"
 description = "Canonicalization and equivalence for XML, JSON, YAML and TOML — the Rust runtime of the canon contract (canonical forms, canonical digests, semantic comparison)"
@@ -28,7 +28,7 @@ sha2 = "0.10"
 # compiles its vendored snapshot (`vendored`); the wasm bundle ships
 # without it too and refuses TOML like YAML.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-teptris = "0.4.11"
+teptris = "0.4.13"
 yeptris = "0.6.113"
 # The corpus conformance adapter binary (src/bin/) speaks JSON-RPC.
 serde_json = "1"
