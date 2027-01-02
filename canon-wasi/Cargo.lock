@@ -19,7 +19,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "canon-rs"
-version = "0.1.11"
+version = "0.4.0"
 dependencies = [
  "leptris",
  "serde_json",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "canon-wasi"
-version = "0.1.11"
+version = "0.4.0"
 dependencies = [
  "canon-rs",
  "serde_json",
