@@ -1,6 +1,6 @@
 [package]
 name = "canon-wasi"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 rust-version = "1.85"
 description = "WASI command (wasm32-wasip1) over canon-rs — canonical forms, digests, equivalence and diff for sandboxed and edge invocation"

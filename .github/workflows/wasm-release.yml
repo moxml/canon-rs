@@ -98,6 +98,6 @@ jobs:
             "| canon_rs_bg.wasm | $WASM_BYTES |" \
             "| canon_rs.js (glue) | $JS_BYTES |" \
             "" \
-            "The canon contract as a wasm-bindgen bundle — canonical forms, digests, equivalence and structured differences for XML, JSON, YAML and HTML — for the canon-ts package. Target wasm32-unknown-unknown (web + node). See BUILD_INFO.txt in the bundle." \
+            "The canon contract as a wasm-bindgen bundle — canonical forms, digests, equivalence and structured differences for XML, JSON, TOML and HTML (YAML is refused in the bundle) — for the canon-ts package. Target wasm32-unknown-unknown (web + node). See BUILD_INFO.txt in the bundle." \
             >> body.md
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RID" -F body=@body.md --jq '.id'
